@@ -18,7 +18,20 @@ runs:
     - name: Install macOS libraries
       if: runner.os == 'macOS'
       shell: bash
-      run: brew install cmake pkg-config libb2 libxml2 zlib bzip2 xz zstd lz4
+      env:
+        HOMEBREW_NO_AUTO_UPDATE: "1"
+        HOMEBREW_NO_INSTALL_UPGRADE: "1"
+        HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: "1"
+      run: |
+        missing=()
+        for pkg in cmake pkg-config libb2 libxml2 zlib bzip2 xz zstd lz4; do
+          if ! brew list --formula "$pkg" >/dev/null 2>&1; then
+            missing+=("$pkg")
+          fi
+        done
+        if (( ${#missing[@]} > 0 )); then
+          brew install "${missing[@]}"
+        fi
 
     - name: Identify Windows vcpkg version
       if: runner.os == 'Windows'
@@ -48,11 +61,22 @@ runs:
         New-Item -ItemType Directory -Force -Path $env:VCPKG_DEFAULT_BINARY_CACHE | Out-Null
         vcpkg install zlib bzip2 liblzma zstd lz4 openssl --triplet $env:VCPKG_DEFAULT_TRIPLET
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-        # libarchive2-sys links zlib.lib; the vcpkg zlib port names its import library z.lib.
+        # libarchive2-sys links zlib.lib; vcpkg zlib names vary across versions (zs.lib, libz.lib, z.lib, zlibstatic.lib).
         $vcpkgLib = Join-Path $env:VCPKG_INSTALLATION_ROOT "installed\$env:VCPKG_DEFAULT_TRIPLET\lib"
-        # The zlib port names its x64-windows static-md library zs.lib.
-        $zlib = @("zs.lib", "z.lib", "zlib.lib", "zlibstatic.lib") | ForEach-Object { Join-Path $vcpkgLib $_ } | Where-Object { Test-Path $_ } | Select-Object -First 1
-        if (-not $zlib) { throw "vcpkg static zlib library is missing" }
+        $candidates = @("zs.lib", "libzs.lib", "libz.lib", "z.lib", "zlib.lib", "zlibstatic.lib", "libzlib.lib", "libzlibstatic.lib")
+        $zlibPc = Join-Path $vcpkgLib "pkgconfig\zlib.pc"
+        if (Test-Path $zlibPc) {
+          $pcText = Get-Content -Raw $zlibPc
+          foreach ($m in [regex]::Matches($pcText, '-l([^\s]+)')) {
+            $libName = $m.Groups[1].Value
+            $candidates += @("$libName.lib", "lib$libName.lib")
+          }
+        }
+        $zlib = $candidates | Select-Object -Unique | ForEach-Object { Join-Path $vcpkgLib $_ } | Where-Object { Test-Path $_ } | Select-Object -First 1
+        if (-not $zlib) {
+          $existing = (Get-ChildItem -Path $vcpkgLib -Filter "*.lib" -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name) -join ", "
+          throw "vcpkg static zlib library is missing in $vcpkgLib (found: $existing)"
+        }
         $libarchiveZlib = Join-Path $vcpkgLib "zlib.lib"
         if ($zlib -ne $libarchiveZlib) { Copy-Item $zlib $libarchiveZlib -Force }
         # libarchive2-sys does not track VCPKG_DEFAULT_TRIPLET as a build-script input.
