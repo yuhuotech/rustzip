@@ -1,11 +1,11 @@
-use rodio::{OutputStreamBuilder, Sink, buffer::SamplesBuffer};
+use rodio::{OutputStreamBuilder, Sink, Source as _, buffer::SamplesBuffer};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct AudioKey {
@@ -15,6 +15,12 @@ pub(crate) struct AudioKey {
 }
 
 pub(crate) enum AudioEvent {
+    Progress {
+        key: AudioKey,
+        elapsed: Duration,
+        total: Duration,
+        paused: bool,
+    },
     Ended(AudioKey),
     Failed(AudioKey),
 }
@@ -25,6 +31,8 @@ enum Command {
         data: Arc<[u8]>,
         cancel: Arc<AtomicBool>,
     },
+    Pause,
+    Resume,
     Stop,
     Shutdown,
 }
@@ -66,6 +74,14 @@ impl AudioPlayer {
         }
     }
 
+    pub fn pause(&self) {
+        let _ = self.commands.send(Command::Pause);
+    }
+
+    pub fn resume(&self) {
+        let _ = self.commands.send(Command::Resume);
+    }
+
     pub fn stop(&self) {
         self.cancel_active();
         let _ = self.commands.send(Command::Stop);
@@ -103,7 +119,7 @@ fn run_player(
             Ok(Command::Play { key, data, cancel }) => {
                 pending = play_one(key, data, cancel, &commands, &events, &active_cancel);
             }
-            Ok(Command::Stop) => {}
+            Ok(Command::Pause | Command::Resume | Command::Stop) => {}
             Ok(Command::Shutdown) | Err(_) => return,
         }
     }
@@ -144,11 +160,16 @@ fn play_one(
         }
     };
     let sink = Sink::connect_new(stream.mixer());
-    sink.append(SamplesBuffer::new(
-        decoded.channels,
-        decoded.sample_rate,
-        decoded.samples,
-    ));
+    let buffer = SamplesBuffer::new(decoded.channels, decoded.sample_rate, decoded.samples);
+    let total = buffer.total_duration().unwrap_or_default();
+    sink.append(buffer);
+    let _ = events.send(AudioEvent::Progress {
+        key: key.clone(),
+        elapsed: Duration::ZERO,
+        total,
+        paused: false,
+    });
+    let mut last_tick = Instant::now();
 
     loop {
         if cancel.load(Ordering::Relaxed) {
@@ -161,6 +182,15 @@ fn play_one(
             clear_active_cancel(active_cancel, &cancel);
             let _ = events.send(AudioEvent::Ended(key));
             return None;
+        }
+        if last_tick.elapsed() >= Duration::from_millis(150) {
+            let _ = events.send(AudioEvent::Progress {
+                key: key.clone(),
+                elapsed: sink.get_pos().min(total),
+                total,
+                paused: sink.is_paused(),
+            });
+            last_tick = Instant::now();
         }
         match commands.recv_timeout(Duration::from_millis(50)) {
             Ok(Command::Play {
@@ -176,6 +206,26 @@ fn play_one(
                     data,
                     cancel: next_cancel,
                 });
+            }
+            Ok(Command::Pause) => {
+                sink.pause();
+                let _ = events.send(AudioEvent::Progress {
+                    key: key.clone(),
+                    elapsed: sink.get_pos().min(total),
+                    total,
+                    paused: true,
+                });
+                last_tick = Instant::now();
+            }
+            Ok(Command::Resume) => {
+                sink.play();
+                let _ = events.send(AudioEvent::Progress {
+                    key: key.clone(),
+                    elapsed: sink.get_pos().min(total),
+                    total,
+                    paused: false,
+                });
+                last_tick = Instant::now();
             }
             Ok(Command::Stop) => {
                 sink.stop();
@@ -208,7 +258,6 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
     use super::*;
-    use rodio::Source as _;
 
     #[test]
     fn builds_the_pcm_source_without_opening_an_audio_device() {

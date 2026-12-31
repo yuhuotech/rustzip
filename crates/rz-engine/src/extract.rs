@@ -1,10 +1,11 @@
 use crate::progress::Tracker;
-use crate::safe_path::safe_join;
+use crate::safe_path::{safe_join, safe_symlink_target};
 use rz_core::{
-    clean_path, is_within, resolve_threads, ArchiveReader, CancelToken, Entry, EntryKind, Error,
-    ParallelBlocks, ProgressSink, Result,
+    clean_path, is_within, pattern_matches_exclude, pattern_matches_include, resolve_threads,
+    ArchiveReader, CancelToken, Entry, EntryKind, Error, ParallelBlocks, ProgressSink, Result,
+    SymlinkPolicy,
 };
-use rz_platform::{apply_mode, set_mtime};
+use rz_platform::{apply_mode, apply_origin_tag, create_symlink, set_mtime, OriginTag};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
@@ -40,6 +41,16 @@ pub struct ExtractOptions {
     /// Extract only these paths (and everything inside the folders among them).
     /// Paths are as listed by the archive; `None` extracts everything.
     pub only: Option<Vec<String>>,
+    /// Glob patterns selecting entries to extract (empty means include all).
+    pub include_patterns: Vec<String>,
+    /// Glob patterns excluding entries from extraction.
+    pub exclude_patterns: Vec<String>,
+    /// Extract files directly into `dest`, discarding archive subdirectories (`rz e`).
+    pub flatten: bool,
+    /// How symbolic links inside the archive are handled during extraction.
+    pub symlink_policy: SymlinkPolicy,
+    /// Optional OS download-origin marker inherited from the source archive.
+    pub origin_tag: Option<OriginTag>,
 }
 
 impl std::fmt::Debug for ExtractOptions {
@@ -54,6 +65,11 @@ impl std::fmt::Debug for ExtractOptions {
             .field("threads", &self.threads)
             .field("memory_budget", &self.memory_budget)
             .field("only", &self.only)
+            .field("include_patterns", &self.include_patterns)
+            .field("exclude_patterns", &self.exclude_patterns)
+            .field("flatten", &self.flatten)
+            .field("symlink_policy", &self.symlink_policy)
+            .field("has_origin_tag", &self.origin_tag.is_some())
             .finish()
     }
 }
@@ -69,6 +85,11 @@ impl Default for ExtractOptions {
             threads: 0,
             memory_budget: 256 << 20,
             only: None,
+            include_patterns: Vec::new(),
+            exclude_patterns: Vec::new(),
+            flatten: false,
+            symlink_policy: SymlinkPolicy::Preserve,
+            origin_tag: None,
         }
     }
 }
@@ -77,6 +98,7 @@ impl Default for ExtractOptions {
 pub struct ExtractReport {
     pub files: u64,
     pub dirs: u64,
+    pub symlinks: u64,
     pub skipped: u64,
     pub bytes: u64,
     /// The top-level items written, under the names they ended up with, in archive order.
@@ -87,6 +109,13 @@ const BUF: usize = 256 * 1024;
 
 /// Directory attributes applied after all children are written.
 type DirMeta = (PathBuf, Option<u32>, Option<i64>);
+
+/// Deferred safe symbolic link restored only after all regular files and directories exist.
+struct PendingSymlink {
+    link_path: PathBuf,
+    target: String,
+    resolved_rel: String,
+}
 
 trait EntryMetadata: Sync {
     fn apply_mode(&self, path: &Path, mode: u32) -> std::io::Result<()>;
@@ -115,9 +144,11 @@ struct Ctx<'a> {
     remap: HashMap<usize, String>,
     files: AtomicU64,
     dirs: AtomicU64,
+    symlinks: AtomicU64,
     skipped: AtomicU64,
     bytes: AtomicU64,
     dir_meta: Mutex<Vec<DirMeta>>,
+    deferred_symlinks: Mutex<Vec<PendingSymlink>>,
 }
 
 pub fn extract(
@@ -146,20 +177,90 @@ fn extract_with_metadata(
     reader.set_ratio_limit(opts.max_ratio, opts.ratio_check_above);
     reader.set_decode_config(opts.threads, opts.memory_budget);
     let mut entries = reader.entries()?;
-    // Selective extraction: keep the chosen paths and everything inside chosen folders.
-    let wanted: Option<HashSet<usize>> = opts.only.as_ref().map(|only| {
+    // Selective & glob extraction filtering.
+    let mut filtered = false;
+    if let Some(only) = &opts.only {
         let only: Vec<String> = only.iter().map(|p| clean_path(p)).collect();
         entries.retain(|e| {
             let path = clean_path(&e.path);
             only.iter().any(|s| is_within(&path, s))
         });
-        entries.iter().map(|e| e.index).collect()
-    });
-    let (created, remap) = if opts.overwrite == Overwrite::Rename {
-        keep_both(&mut entries, dest)
-    } else {
-        Default::default()
-    };
+        filtered = true;
+    }
+    if !opts.exclude_patterns.is_empty() {
+        entries.retain(|e| {
+            !opts
+                .exclude_patterns
+                .iter()
+                .any(|pat| pattern_matches_exclude(pat, &e.path))
+        });
+        filtered = true;
+    }
+    if !opts.include_patterns.is_empty() {
+        let matched_leaves: Vec<String> = entries
+            .iter()
+            .filter(|e| e.kind != EntryKind::Dir)
+            .filter(|e| {
+                opts.include_patterns
+                    .iter()
+                    .any(|pat| pattern_matches_include(pat, &e.path))
+            })
+            .map(|e| clean_path(&e.path))
+            .collect();
+        entries.retain(|e| {
+            if e.kind == EntryKind::Dir {
+                let clean = clean_path(&e.path);
+                opts.include_patterns
+                    .iter()
+                    .any(|pat| pattern_matches_include(pat, &clean))
+                    || matched_leaves.iter().any(|leaf| is_within(leaf, &clean))
+            } else {
+                opts.include_patterns
+                    .iter()
+                    .any(|pat| pattern_matches_include(pat, &e.path))
+            }
+        });
+        filtered = true;
+    }
+    let mut remap: HashMap<usize, String> = HashMap::new();
+    let mut created: Vec<PathBuf> = Vec::new();
+    if opts.flatten {
+        filtered = true;
+        entries.retain(|e| e.kind == EntryKind::File);
+        let mut used_lower: HashSet<String> = HashSet::new();
+        for e in &mut entries {
+            // Validate original path first so traversal tricks are still refused.
+            safe_join(dest, &e.path)?;
+            let clean = clean_path(&e.path);
+            let base = clean
+                .rsplit('/')
+                .next()
+                .filter(|name| !name.is_empty())
+                .ok_or_else(|| Error::UnsafePath(e.path.clone()))?
+                .to_string();
+            let final_name = if opts.overwrite == Overwrite::Rename
+                && (used_lower.contains(&base.to_lowercase())
+                    || dest.join(&base).symlink_metadata().is_ok())
+            {
+                crate::naming::first_free(&base, false, |candidate| {
+                    used_lower.contains(&candidate.to_lowercase())
+                        || dest.join(candidate).symlink_metadata().is_ok()
+                })
+            } else {
+                base
+            };
+            used_lower.insert(final_name.to_lowercase());
+            e.path = final_name.clone();
+            remap.insert(e.index, final_name.clone());
+            created.push(dest.join(final_name));
+        }
+    } else if opts.overwrite == Overwrite::Rename {
+        let (renamed_created, renamed_map) = keep_both(&mut entries, dest);
+        created = renamed_created;
+        remap = renamed_map;
+    }
+    let wanted: Option<HashSet<usize>> =
+        filtered.then(|| entries.iter().map(|e| e.index).collect());
     let roots = top_level_roots(&entries, dest);
     let declared: u64 = entries.iter().map(|e| e.size).fold(0, u64::saturating_add);
     if declared > opts.max_total {
@@ -182,9 +283,11 @@ fn extract_with_metadata(
         remap,
         files: AtomicU64::new(0),
         dirs: AtomicU64::new(0),
+        symlinks: AtomicU64::new(0),
         skipped: AtomicU64::new(0),
         bytes: AtomicU64::new(0),
         dir_meta: Mutex::new(Vec::new()),
+        deferred_symlinks: Mutex::new(Vec::new()),
     };
 
     let file_count = entries.iter().filter(|e| e.kind == EntryKind::File).count();
@@ -220,6 +323,18 @@ fn extract_with_metadata(
     }
     ran?;
 
+    // Restore safe relative symbolic links only after all regular files and directories
+    // are on disk, so no file write or mkdir in this extraction can ever traverse a link.
+    let deferred_symlinks = ctx
+        .deferred_symlinks
+        .lock()
+        .map(|mut v| std::mem::take(&mut *v))
+        .unwrap_or_default();
+    for pending in deferred_symlinks {
+        cancel.check()?;
+        restore_safe_symlink(dest, &pending, &ctx)?;
+    }
+
     // Deepest directories first, so setting a parent's mtime is not undone by its children.
     let dir_meta = ctx
         .dir_meta
@@ -243,6 +358,7 @@ fn extract_with_metadata(
     Ok(ExtractReport {
         files: ctx.files.load(Ordering::Relaxed),
         dirs: ctx.dirs.load(Ordering::Relaxed),
+        symlinks: ctx.symlinks.load(Ordering::Relaxed),
         skipped: ctx.skipped.load(Ordering::Relaxed),
         bytes: ctx.bytes.load(Ordering::Relaxed),
         roots,
@@ -620,8 +736,26 @@ fn handle<R: Read>(
             ctx.dirs.fetch_add(1, Ordering::Relaxed);
         }
         EntryKind::Symlink => {
-            // Symlinks can point outside the destination; skipped until a link policy exists.
-            ctx.skipped.fetch_add(1, Ordering::Relaxed);
+            if ctx.opts.symlink_policy == SymlinkPolicy::Skip {
+                ctx.skipped.fetch_add(1, Ordering::Relaxed);
+            } else {
+                let rel_path = ctx.remap.get(&entry.index).unwrap_or(&entry.path);
+                let safe = entry
+                    .link_target
+                    .as_deref()
+                    .and_then(|link_target| safe_symlink_target(rel_path, link_target));
+                if let Some((safe_target, resolved_rel)) = safe {
+                    if let Ok(mut pending) = ctx.deferred_symlinks.lock() {
+                        pending.push(PendingSymlink {
+                            link_path: target,
+                            target: safe_target,
+                            resolved_rel,
+                        });
+                    }
+                } else {
+                    ctx.skipped.fetch_add(1, Ordering::Relaxed);
+                }
+            }
         }
         EntryKind::File => {
             if target.symlink_metadata().is_ok() && ctx.opts.overwrite == Overwrite::Skip {
@@ -690,6 +824,9 @@ fn handle<R: Read>(
                         return Err(Error::Io(e));
                     }
                 }
+                if let Some(tag) = &ctx.opts.origin_tag {
+                    let _ = apply_origin_tag(&temp, tag);
+                }
                 if let Err(e) = fs::rename(&temp, &target) {
                     let _ = fs::remove_file(&temp);
                     return Err(e.into());
@@ -742,12 +879,56 @@ fn handle<R: Read>(
                         return Err(Error::Io(e));
                     }
                 }
+                if let Some(tag) = &ctx.opts.origin_tag {
+                    let _ = apply_origin_tag(&target, tag);
+                }
             }
             ctx.files.fetch_add(1, Ordering::Relaxed);
         }
     }
     ctx.tracker.file_done();
     Ok(())
+}
+
+fn restore_safe_symlink(dest: &Path, pending: &PendingSymlink, ctx: &Ctx<'_>) -> Result<()> {
+    if let Some(parent) = pending.link_path.parent() {
+        secure_mkdirs(dest, parent)?;
+    }
+    if let Ok(meta) = fs::symlink_metadata(&pending.link_path) {
+        match ctx.opts.overwrite {
+            Overwrite::Skip => {
+                ctx.skipped.fetch_add(1, Ordering::Relaxed);
+                return Ok(());
+            }
+            Overwrite::Replace => {
+                if meta.is_dir() && !meta.file_type().is_symlink() {
+                    return Err(not_a_folder(&pending.link_path));
+                }
+                fs::remove_file(&pending.link_path)?;
+            }
+            Overwrite::Error | Overwrite::Rename => {
+                return Err(already_exists(&pending.link_path.display().to_string()));
+            }
+        }
+    }
+    let resolved_path = safe_join(dest, &pending.resolved_rel)?;
+    let target_is_dir = fs::symlink_metadata(&resolved_path).is_ok_and(|m| m.is_dir());
+    match create_symlink(&pending.target, &pending.link_path, target_is_dir) {
+        Ok(()) => {
+            ctx.symlinks.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        }
+        // Unprivileged Windows accounts cannot create symlinks without Developer Mode.
+        Err(error)
+            if cfg!(windows)
+                && (error.kind() == std::io::ErrorKind::PermissionDenied
+                    || error.raw_os_error() == Some(1314)) =>
+        {
+            ctx.skipped.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        }
+        Err(error) => Err(Error::Io(error)),
+    }
 }
 
 fn copy_limited(

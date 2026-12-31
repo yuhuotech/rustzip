@@ -60,6 +60,14 @@ pub enum JobSpec {
         file: PathBuf,
         algorithms: Vec<crate::hash::HashAlgorithm>,
     },
+    HashEntry {
+        archive: PathBuf,
+        entry: rz_core::Entry,
+        password: Option<String>,
+        encoding: Option<String>,
+        algorithms: Vec<crate::hash::HashAlgorithm>,
+        max_bytes: u64,
+    },
     ScanDuplicates {
         sources: Vec<PathBuf>,
     },
@@ -93,13 +101,22 @@ impl JobSpec {
             JobSpec::Test { .. } => JobKind::Test,
             JobSpec::Compare { .. } => JobKind::Compare,
             JobSpec::Edit { .. } => JobKind::Edit,
-            JobSpec::Hash { .. } => JobKind::Hash,
+            JobSpec::Hash { .. } | JobSpec::HashEntry { .. } => JobKind::Hash,
             JobSpec::ScanDuplicates { .. } => JobKind::DuplicateScan,
         }
     }
 
     /// A short name for the task list: the archive's file name.
     pub fn title(&self) -> String {
+        if let JobSpec::HashEntry { entry, .. } = self {
+            return entry
+                .path
+                .rsplit('/')
+                .next()
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&entry.path)
+                .to_string();
+        }
         let path: &std::path::Path = match self {
             JobSpec::Transform { archive, .. } => archive,
             JobSpec::Compress { output, .. } => output,
@@ -108,6 +125,7 @@ impl JobSpec {
             | JobSpec::Edit { archive, .. } => archive,
             JobSpec::Compare { left, .. } => left,
             JobSpec::Hash { file, .. } => file,
+            JobSpec::HashEntry { archive, .. } => archive,
             JobSpec::ScanDuplicates { sources } => sources
                 .first()
                 .map_or(std::path::Path::new("files"), PathBuf::as_path),
@@ -150,6 +168,13 @@ impl JobSpec {
                         password: Some(password),
                         ..opts.clone()
                     };
+                }
+                Some(spec)
+            }
+            JobSpec::HashEntry { .. } => {
+                let mut spec = self.clone();
+                if let JobSpec::HashEntry { password: p, .. } = &mut spec {
+                    *p = Some(password);
                 }
                 Some(spec)
             }
@@ -782,6 +807,36 @@ fn run(
                 comparison: None,
             })
         }
+        JobSpec::HashEntry {
+            archive,
+            entry,
+            password,
+            encoding,
+            algorithms,
+            max_bytes,
+        } => {
+            let hashes = crate::hash::hash_archive_entry(
+                archive,
+                entry,
+                password.as_deref(),
+                encoding.as_deref(),
+                algorithms,
+                *max_bytes,
+                token,
+                &mut sink,
+            )?;
+            Ok(Summary {
+                files: 1,
+                bytes: entry.size,
+                output: archive.clone(),
+                reveal: archive.clone(),
+                elapsed: started.elapsed(),
+                recovery: None,
+                hashes,
+                duplicates: Vec::new(),
+                comparison: None,
+            })
+        }
         JobSpec::ScanDuplicates { sources } => {
             let duplicates = crate::duplicates::find_duplicates(sources, token, &mut sink)?;
             let files = duplicates
@@ -824,7 +879,11 @@ fn run(
                 dest.clone()
             };
             let entries = reader.entries()?;
-            let rep = extract(&mut *reader, &target, opts, token, &mut sink)?;
+            let mut extract_opts = opts.clone();
+            if extract_opts.origin_tag.is_none() {
+                extract_opts.origin_tag = rz_platform::read_origin_tag(archive);
+            }
+            let rep = extract(&mut *reader, &target, &extract_opts, token, &mut sink)?;
             // The engine knows the names it settled on, numbered ones included.
             let reveal = rep
                 .roots

@@ -2658,6 +2658,11 @@ fn settings_switch_responds_to_pointer_and_keyboard(cx: &mut TestAppContext) {
     let (handle, view) = open_window(cx, None);
     with_view(cx, handle, &view, |v, _, cx| v.open_settings(cx));
     cx.update_window(handle.into(), |_, window, cx| {
+        window.click("settings-section-archive", cx);
+    })
+    .unwrap();
+    draw(cx, handle);
+    cx.update_window(handle.into(), |_, window, cx| {
         window.click("set-smart", cx);
     })
     .unwrap();
@@ -2688,6 +2693,11 @@ fn filename_encoding_can_be_changed_and_is_saved(cx: &mut TestAppContext) {
     let path = tmp.path().join("cfg/settings.json");
     let (handle, view) = open_window(cx, Some(path.clone()));
     with_view(cx, handle, &view, |v, _, cx| v.open_settings(cx));
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.click("settings-section-archive", cx);
+    })
+    .unwrap();
+    draw(cx, handle);
 
     cx.update_window(handle.into(), |_, window, cx| {
         window.click("filename-encoding-picker", cx);
@@ -3047,6 +3057,7 @@ fn a_huge_archive_lists_and_scrolls_without_trouble(cx: &mut TestAppContext) {
             modified: Some(1_700_000_000 + i as i64),
             encrypted: false,
             unix_mode: None,
+            ..Entry::default()
         })
         .collect();
     let tree = rz_app::browse::ArchiveTree::build(entries);
@@ -3065,4 +3076,589 @@ fn a_huge_archive_lists_and_scrolls_without_trouble(cx: &mut TestAppContext) {
         "listing took {:?}",
         started.elapsed()
     );
+}
+
+#[gpui_kit::test]
+fn archive_mkdir_move_comment_and_change_password_work_from_gui(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let archive = make_archive(tmp.path(), "edit-ext.zip", None);
+    let (handle, view) = open_window(cx, None);
+    open_sync(cx, handle, &view, &archive, None);
+
+    // 1. Create folder `moved` at archive root.
+    with_view(cx, handle, &view, |v, window, cx| {
+        v.ask_mkdir(window, cx);
+        if let Some(Overlay::ArchiveInput(p)) = &v.overlay {
+            p.input.update(cx, |s, cx| s.set_value("moved", window, cx));
+        }
+        v.submit_archive_input(cx);
+    });
+    wait_for_tasks(cx, handle, &view);
+    wait_until(cx, handle, |cx| {
+        cx.update(|cx| {
+            view.read(cx)
+                .current()
+                .is_some_and(|a| a.tree.is_dir("moved"))
+        })
+    });
+
+    // 2. Move `proj/readme.txt` into `moved`.
+    with_view(cx, handle, &view, |v, window, cx| {
+        v.navigate("proj", cx);
+        v.table
+            .update(cx, |t, _| t.delegate_mut().mark_only("proj/readme.txt"));
+        if let Some(a) = v.archives.get_mut(v.active) {
+            a.selected = Some("proj/readme.txt".into());
+        }
+        v.ask_move_entries(window, cx);
+        if let Some(Overlay::ArchiveInput(p)) = &v.overlay {
+            p.input.update(cx, |s, cx| s.set_value("moved", window, cx));
+        }
+        v.submit_archive_input(cx);
+    });
+    wait_for_tasks(cx, handle, &view);
+    wait_until(cx, handle, |cx| {
+        cx.update(|cx| {
+            view.read(cx)
+                .current()
+                .is_some_and(|a| a.tree.find("moved/readme.txt").is_some())
+        })
+    });
+
+    // 3. Set ZIP archive comment.
+    with_view(cx, handle, &view, |v, window, cx| {
+        v.ask_archive_comment(window, cx);
+        if let Some(Overlay::ArchiveInput(p)) = &v.overlay {
+            p.input
+                .update(cx, |s, cx| s.set_value("release note", window, cx));
+        }
+        v.submit_archive_input(cx);
+    });
+    wait_for_tasks(cx, handle, &view);
+    wait_until(cx, handle, |cx| {
+        cx.update(|cx| {
+            view.read(cx)
+                .current()
+                .and_then(|a| a.tree.comment().map(str::to_string))
+                .as_deref()
+                == Some("release note")
+        })
+    });
+
+    // 4. Encrypt archive with a new password and verify reload keeps it open.
+    with_view(cx, handle, &view, |v, window, cx| {
+        v.ask_change_password(window, cx);
+        if let Some(Overlay::ArchiveInput(p)) = &v.overlay {
+            p.input
+                .update(cx, |s, cx| s.set_value("s3cr3t!", window, cx));
+        }
+        v.submit_archive_input(cx);
+    });
+    wait_for_tasks(cx, handle, &view);
+    wait_until(cx, handle, |cx| {
+        cx.update(|cx| {
+            view.read(cx).current().is_some_and(|a| {
+                a.password.as_deref() == Some("s3cr3t!")
+                    && a.tree.find("moved/readme.txt").is_some_and(|r| r.encrypted)
+            })
+        })
+    });
+}
+
+#[gpui_kit::test]
+fn hash_selected_entry_verifies_expected_digest_in_dialog(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let archive = make_archive(tmp.path(), "hash-entry.zip", None);
+    let (handle, view) = open_window(cx, None);
+    open_sync(cx, handle, &view, &archive, None);
+
+    with_view(cx, handle, &view, |v, window, cx| {
+        v.navigate("proj", cx);
+        if let Some(a) = v.archives.get_mut(v.active) {
+            a.selected = Some("proj/readme.txt".into());
+        }
+        v.hash_selected_entry(window, cx);
+    });
+    wait_for_tasks(cx, handle, &view);
+    draw(cx, handle);
+
+    cx.update(|cx| {
+        let v = view.read(cx);
+        let Some(Overlay::HashVerify(prompt)) = &v.overlay else {
+            panic!("expected HashVerify overlay");
+        };
+        let task = v
+            .task_view
+            .iter()
+            .find(|t| t.id == prompt.task_id)
+            .expect("hash task present");
+        let hashes = &task.summary.as_ref().expect("hash summary").hashes;
+        assert_eq!(hashes.len(), 3);
+        let crc_hex = &hashes[0].hex;
+        assert_eq!(
+            rz_app::hash::matches_expected_hex(hashes, crc_hex),
+            Some(rz_app::hash::HashAlgorithm::Crc32)
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn quick_preview_and_folder_drag_staging_work(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let archive = make_archive(tmp.path(), "quick.zip", None);
+    let (handle, view) = open_window(cx, None);
+    open_sync(cx, handle, &view, &archive, None);
+
+    // Selecting the top-level folder `proj` stages a directory drag batch.
+    let (table, dir_ix) = cx.update(|cx| {
+        let table = view.read(cx).table.clone();
+        let ix = table.read(cx).delegate().position_of("proj").unwrap();
+        (table, ix)
+    });
+    cx.update_window(handle.into(), |_, _, cx| {
+        table.update(cx, |_, cx| cx.emit(TableEvent::SelectRow(dir_ix)));
+    })
+    .unwrap();
+    wait_until(cx, handle, |test_cx| {
+        test_cx.update(|cx| {
+            view.read(cx)
+                .table
+                .read(cx)
+                .delegate()
+                .external_drag_paths("proj")
+                .is_some_and(|paths| paths.iter().any(|(p, is_dir)| *is_dir && p.is_dir()))
+        })
+    });
+
+    // Navigate into `proj`, select `proj/readme.txt`, wait for text preview, and open QuickPreview.
+    with_view(cx, handle, &view, |v, _, cx| v.navigate("proj", cx));
+    let file_ix = cx.update(|cx| {
+        view.read(cx)
+            .table
+            .read(cx)
+            .delegate()
+            .position_of("proj/readme.txt")
+            .unwrap()
+    });
+    cx.update_window(handle.into(), |_, _, cx| {
+        table.update(cx, |_, cx| cx.emit(TableEvent::SelectRow(file_ix)));
+    })
+    .unwrap();
+    wait_until(cx, handle, |test_cx| {
+        test_cx.update(|cx| {
+            view.read(cx)
+                .preview
+                .as_ref()
+                .and_then(|pv| pv.text.as_deref())
+                == Some("hello rustzip")
+        })
+    });
+    with_view(cx, handle, &view, |v, _, cx| v.open_quick_preview(cx));
+    draw(cx, handle);
+    cx.update(|cx| assert!(matches!(view.read(cx).overlay, Some(Overlay::QuickPreview))));
+    with_view(cx, handle, &view, |v, _, cx| v.open_quick_preview(cx));
+    cx.update(|cx| assert!(view.read(cx).overlay.is_none()));
+}
+
+#[gpui_kit::test]
+fn compress_form_supports_output_dir_single_file_and_skip_duplicates(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("notes.txt");
+    fs::write(&src, "hello single gz").unwrap();
+    let out_dir = tmp.path().join("dest");
+    fs::create_dir_all(&out_dir).unwrap();
+    let (handle, view) = open_window(cx, None);
+
+    with_view(cx, handle, &view, |v, window, cx| {
+        v.open_compress(vec![src.clone()], window, cx);
+        if let Some(Overlay::Compress(f)) = &mut v.overlay {
+            f.output_dir = out_dir.clone();
+            f.scan_duplicates = false;
+            f.format = Format::Gz;
+            f.show_advanced = true;
+        }
+    });
+    draw(cx, handle);
+    with_view(cx, handle, &view, |v, _, cx| v.submit_compress(cx));
+    wait_for_tasks(cx, handle, &view);
+
+    let gz_path = out_dir.join("notes.txt.gz");
+    assert!(gz_path.is_file(), "expected single-file gz at {gz_path:?}");
+}
+
+#[gpui_kit::test]
+fn recent_multi_select_extracts_each_archive_to_own_folder(cx: &mut TestAppContext) {
+    use rustzip_gui::view::Page;
+    let tmp = tempfile::tempdir().unwrap();
+    let a = make_archive(tmp.path(), "one.zip", None);
+    let b = make_archive(tmp.path(), "two.zip", None);
+    let (handle, view) = open_window(cx, None);
+    open_sync(cx, handle, &view, &a, None);
+    open_sync(cx, handle, &view, &b, None);
+
+    with_view(cx, handle, &view, |v, _, cx| v.show_page(Page::Recent, cx));
+    wait_until(cx, handle, |cx| {
+        cx.update(|cx| view.read(cx).recent.items.len() == 2)
+    });
+    with_view(cx, handle, &view, |v, _, cx| {
+        v.settings.open_folder_when_done = false;
+        v.select_recent(a.clone(), cx);
+        v.toggle_recent_mark(b.clone(), cx);
+    });
+    draw(cx, handle);
+    with_view(cx, handle, &view, |v, _, cx| {
+        v.extract_selected_archives_each(cx);
+    });
+    wait_for_tasks(cx, handle, &view);
+
+    assert!(tmp.path().join("one/proj/readme.txt").is_file());
+    assert!(tmp.path().join("two/proj/readme.txt").is_file());
+}
+
+#[gpui_kit::test]
+fn renamed_encrypted_archive_unlocks_automatically_by_content_fingerprint(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().unwrap();
+    let original = make_archive(tmp.path(), "secret-source.7z", Some("fp-magic-42"));
+    let renamed = tmp.path().join("completely-renamed.7z");
+    fs::copy(&original, &renamed).unwrap();
+    let settings_path = tmp.path().join("cfg/settings.json");
+
+    let (handle, view) = open_window(cx, Some(settings_path));
+    with_view(cx, handle, &view, |v, _, _| {
+        v.settings.remember_passwords = true;
+    });
+
+    // Opening the original with its password records both filename and fast content fingerprint.
+    open_sync(cx, handle, &view, &original, Some("fp-magic-42"));
+    wait_until(cx, handle, |cx| {
+        cx.update(|cx| !view.read(cx).vault_meta.entries.is_empty())
+    });
+
+    // Add 18 newer decoy passwords so filename/recent fallback alone (capped at 16) cannot reach it.
+    with_view(cx, handle, &view, |v, _, _| {
+        for i in 0..18 {
+            let label = format!("decoy-{i:02}.7z");
+            v.vault.set(&label, &format!("wrong-{i}")).unwrap();
+            v.vault_meta.record_upsert(&label, None, 1000 + i);
+        }
+    });
+
+    // Opening the renamed copy with no password succeeds automatically via content fingerprint.
+    with_view(cx, handle, &view, |v, window, cx| {
+        v.open_path(renamed.clone(), None, window, cx);
+    });
+    wait_until(cx, handle, |cx| {
+        cx.update(|cx| view.read(cx).archives.iter().any(|a| a.path == renamed))
+    });
+    cx.update(|cx| {
+        let v = view.read(cx);
+        assert!(v.overlay.is_none());
+        assert_eq!(
+            v.current().map(|a| a.path.as_path()),
+            Some(renamed.as_path())
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn vault_encrypted_export_and_import_merges_and_unlocks_renamed_archive(cx: &mut TestAppContext) {
+    use rustzip_gui::vault_ui::VaultTransferMode;
+    use rustzip_gui::view::Page;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let original = make_archive(tmp.path(), "finance.zip", Some("vault-pw-99"));
+    let renamed = tmp.path().join("archived-copy.zip");
+    fs::copy(&original, &renamed).unwrap();
+    let export_file = tmp.path().join("backup.rzvault");
+
+    // Window A remembers the archive password and exports an encrypted `.rzvault`.
+    let (handle_a, view_a) = open_window(cx, Some(tmp.path().join("a/settings.json")));
+    with_view(cx, handle_a, &view_a, |v, _, _| {
+        v.settings.remember_passwords = true;
+    });
+    open_sync(cx, handle_a, &view_a, &original, Some("vault-pw-99"));
+    wait_until(cx, handle_a, |cx| {
+        cx.update(|cx| !view_a.read(cx).vault_meta.entries.is_empty())
+    });
+
+    with_view(cx, handle_a, &view_a, |v, window, cx| {
+        v.show_page(Page::Passwords, cx);
+        v.open_vault_transfer(VaultTransferMode::Export, window, cx);
+    });
+    draw(cx, handle_a);
+    with_view(cx, handle_a, &view_a, |v, _, cx| {
+        v.export_vault_to_path(
+            export_file.clone(),
+            zeroize::Zeroizing::new("export-master".into()),
+            cx,
+        );
+    });
+    wait_until(cx, handle_a, |_| export_file.is_file());
+
+    // Window B imports with a wrong passphrase first (rejected), then with the right passphrase.
+    let (handle_b, view_b) = open_window(cx, Some(tmp.path().join("b/settings.json")));
+    with_view(cx, handle_b, &view_b, |v, _, _| {
+        v.settings.remember_passwords = true;
+        v.vault.set("local-only.zip", "keep-me").unwrap();
+        v.vault_meta.record_upsert("local-only.zip", None, 10);
+    });
+    with_view(cx, handle_b, &view_b, |v, _, cx| {
+        v.import_vault_from_path(
+            export_file.clone(),
+            zeroize::Zeroizing::new("wrong-master".into()),
+            cx,
+        );
+    });
+    wait_until(cx, handle_b, |cx| {
+        cx.update(|cx| matches!(view_b.read(cx).notice, Some(Notice::Error(_))))
+    });
+
+    with_view(cx, handle_b, &view_b, |v, _, cx| {
+        v.import_vault_from_path(
+            export_file.clone(),
+            zeroize::Zeroizing::new("export-master".into()),
+            cx,
+        );
+    });
+    wait_until(cx, handle_b, |cx| {
+        cx.update(|cx| view_b.read(cx).vault.get("finance.zip").is_some())
+    });
+
+    // Window B retains its local entry AND unlocks the renamed archive via imported fingerprint!
+    cx.update(|cx| {
+        assert_eq!(
+            view_b.read(cx).vault.get("local-only.zip").as_deref(),
+            Some("keep-me")
+        );
+    });
+    with_view(cx, handle_b, &view_b, |v, window, cx| {
+        v.open_path(renamed.clone(), None, window, cx);
+    });
+    wait_until(cx, handle_b, |cx| {
+        cx.update(|cx| view_b.read(cx).archives.iter().any(|a| a.path == renamed))
+    });
+}
+
+#[gpui_kit::test]
+fn webdav_password_sync_roundtrips_between_two_windows_without_leaking_secrets_to_settings(
+    cx: &mut TestAppContext,
+) {
+    use rustzip_gui::vault_ui::VaultSyncStatus;
+    use rustzip_gui::view::Page;
+    use std::collections::{HashMap, HashSet};
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::thread;
+
+    // Spin up a real local HTTP WebDAV server for end-to-end GUI sync verification.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let dav_url = format!("http://{}/dav/", listener.local_addr().unwrap());
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_flag = stop.clone();
+    let uploaded_bytes: Arc<Mutex<Option<Vec<u8>>>> = Arc::new(Mutex::new(None));
+    let uploaded_ref = uploaded_bytes.clone();
+
+    let server_handle = thread::spawn(move || {
+        let mut collections = HashSet::from(["/dav/".to_string()]);
+        let mut files: HashMap<String, (Vec<u8>, String)> = HashMap::new();
+        let mut seq = 0u64;
+        while !stop_flag.load(Ordering::Relaxed) {
+            let Ok((mut stream, _)) = listener.accept() else {
+                thread::sleep(Duration::from_millis(5));
+                continue;
+            };
+            stream.set_nonblocking(false).unwrap();
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                continue;
+            }
+            let mut parts = line.split_whitespace();
+            let method = parts.next().unwrap_or_default().to_string();
+            let path = parts.next().unwrap_or_default().to_string();
+            let mut headers = HashMap::new();
+            let mut hline = String::new();
+            loop {
+                hline.clear();
+                if reader.read_line(&mut hline).unwrap_or(0) == 0
+                    || hline == "\r\n"
+                    || hline == "\n"
+                {
+                    break;
+                }
+                if let Some((k, v)) = hline.split_once(':') {
+                    headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
+                }
+            }
+            let len: usize = headers
+                .get("content-length")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0);
+            let mut body = vec![0u8; len];
+            if len > 0 {
+                let _ = reader.read_exact(&mut body);
+            }
+            match method.as_str() {
+                "OPTIONS" => {
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    );
+                }
+                "MKCOL" => {
+                    let norm = if path.ends_with('/') {
+                        path
+                    } else {
+                        format!("{path}/")
+                    };
+                    collections.insert(norm);
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 201 Created\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    );
+                }
+                "GET" => {
+                    if let Some((data, etag)) = files.get(&path) {
+                        let hdr = format!(
+                            "HTTP/1.1 200 OK\r\nETag: {etag}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            data.len()
+                        );
+                        let _ = stream.write_all(hdr.as_bytes());
+                        let _ = stream.write_all(data);
+                    } else {
+                        let _ = stream.write_all(
+                            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        );
+                    }
+                }
+                "PUT" => {
+                    seq += 1;
+                    let etag = format!("\"w{seq}\"");
+                    *uploaded_ref.lock().unwrap() = Some(body.clone());
+                    files.insert(path, (body, etag.clone()));
+                    let hdr = format!(
+                        "HTTP/1.1 201 Created\r\nETag: {etag}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    );
+                    let _ = stream.write_all(hdr.as_bytes());
+                }
+                _ => {
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    );
+                }
+            }
+        }
+    });
+
+    let test_factory: rustzip_gui::vault_ui::SyncBackendFactory = Arc::new(|url, u, p, path| {
+        let b = rz_services::WebDavVaultBackend::insecure_for_tests(url, u, p, path)?;
+        Ok(Box::new(b))
+    });
+
+    let tmp = tempfile::tempdir().unwrap();
+    let archive = make_archive(tmp.path(), "cloud-doc.7z", Some("cloud-pw-777"));
+    let renamed = tmp.path().join("other-pc-doc.7z");
+    fs::copy(&archive, &renamed).unwrap();
+    let settings_a = tmp.path().join("pc_a/settings.json");
+
+    // Window A remembers the archive password, configures WebDAV via dialog, tests & saves.
+    let (handle_a, view_a) = open_window(cx, Some(settings_a.clone()));
+    with_view(cx, handle_a, &view_a, |v, _, _| {
+        v.settings.remember_passwords = true;
+        v.sync_backend_factory = test_factory.clone();
+        v.sync_allow_insecure_validation = true;
+    });
+    open_sync(cx, handle_a, &view_a, &archive, Some("cloud-pw-777"));
+    wait_until(cx, handle_a, |cx| {
+        cx.update(|cx| !view_a.read(cx).vault_meta.entries.is_empty())
+    });
+
+    with_view(cx, handle_a, &view_a, |v, window, cx| {
+        v.open_password_sync_settings(window, cx);
+        if let Some(Overlay::PasswordSync(f)) = &mut v.overlay {
+            f.enabled = true;
+            f.auto_sync = false;
+            f.url.update(cx, |i, cx| i.set_value(&dav_url, window, cx));
+            f.username
+                .update(cx, |i, cx| i.set_value("alice@example.com", window, cx));
+            f.webdav_password
+                .update(cx, |i, cx| i.set_value("dav-app-secret", window, cx));
+            f.vault_passphrase
+                .update(cx, |i, cx| i.set_value("e2ee-master-key", window, cx));
+        }
+    });
+    draw(cx, handle_a);
+    with_view(cx, handle_a, &view_a, |v, _, cx| {
+        v.test_password_sync_connection(cx);
+    });
+    wait_until(cx, handle_a, |cx| {
+        cx.update(|cx| {
+            matches!(
+                &view_a.read(cx).overlay,
+                Some(Overlay::PasswordSync(f)) if !f.testing && f.test_ok.is_some()
+            )
+        })
+    });
+    with_view(cx, handle_a, &view_a, |v, _, cx| {
+        v.save_password_sync_settings(cx);
+    });
+    wait_until(cx, handle_a, |cx| {
+        cx.update(|cx| {
+            matches!(
+                view_a.read(cx).vault_sync_status,
+                VaultSyncStatus::Synced(_)
+            )
+        })
+    });
+
+    // Security invariants: neither WebDAV password nor master passphrase nor archive password appear
+    // in settings.json or in the uploaded encrypted vault blob!
+    wait_until(cx, handle_a, |_| settings_a.is_file());
+    let settings_text = fs::read_to_string(&settings_a).unwrap();
+    assert!(!settings_text.contains("dav-app-secret"));
+    assert!(!settings_text.contains("e2ee-master-key"));
+    assert!(!settings_text.contains("cloud-pw-777"));
+    let blob = uploaded_bytes.lock().unwrap().clone().unwrap();
+    assert!(!blob.windows(12).any(|w| w == b"cloud-pw-777"));
+    assert!(!blob.windows(12).any(|w| w == b"cloud-doc.7z"));
+
+    // Window B connects to the same WebDAV server, syncs, renders Password Book with badge,
+    // and automatically unlocks the renamed archive by its synced content fingerprint!
+    let (handle_b, view_b) = open_window(cx, Some(tmp.path().join("pc_b/settings.json")));
+    with_view(cx, handle_b, &view_b, |v, _, cx| {
+        v.settings.remember_passwords = true;
+        v.sync_backend_factory = test_factory.clone();
+        v.settings.password_sync.enabled = true;
+        v.settings.password_sync.url = dav_url.clone();
+        v.settings.password_sync.username = "alice@example.com".into();
+        v.sync_secrets
+            .set_webdav_password("dav-app-secret")
+            .unwrap();
+        v.sync_secrets
+            .set_vault_passphrase("e2ee-master-key")
+            .unwrap();
+        v.show_page(Page::Passwords, cx);
+        v.sync_password_vault(false, cx);
+    });
+    wait_until(cx, handle_b, |cx| {
+        cx.update(|cx| {
+            matches!(
+                view_b.read(cx).vault_sync_status,
+                VaultSyncStatus::Synced(_)
+            )
+        })
+    });
+    draw(cx, handle_b);
+
+    with_view(cx, handle_b, &view_b, |v, window, cx| {
+        v.open_path(renamed.clone(), None, window, cx);
+    });
+    wait_until(cx, handle_b, |cx| {
+        cx.update(|cx| view_b.read(cx).archives.iter().any(|a| a.path == renamed))
+    });
+
+    stop.store(true, Ordering::Relaxed);
+    server_handle.join().unwrap();
 }

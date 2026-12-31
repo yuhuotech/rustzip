@@ -74,6 +74,9 @@ fn describe(index: usize, h: rz_ffi::unrar::EntryInfo) -> Entry {
         modified: dos_to_unix(h.modified),
         encrypted: h.encrypted,
         unix_mode: None,
+        link_target: None,
+        method: None,
+        crc32: None,
     }
 }
 

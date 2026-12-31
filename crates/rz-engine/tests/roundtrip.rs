@@ -7,7 +7,7 @@ use rz_core::{CancelToken, CreateOptions, EntryKind, Error, NoProgress, Progress
 use rz_engine::{compress, extract, ExtractOptions, Overwrite};
 use rz_formats::OutputFormat;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Every format that can hold a directory tree.
 const TREE_FORMATS: [&str; 8] = [
@@ -565,6 +565,86 @@ fn symlinks_are_skipped_when_compressing() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn safe_relative_symlinks_round_trip_and_follow_policy_breaks_cycles() {
+    use rz_core::SymlinkPolicy;
+
+    for ext in ["zip", "7z", "tar", "tar.gz"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("pkg");
+        fs::create_dir_all(src.join("sub")).unwrap();
+        fs::write(src.join("real.txt"), b"hello symlink").unwrap();
+        std::os::unix::fs::symlink("../real.txt", src.join("sub/rel_link")).unwrap();
+        std::os::unix::fs::symlink("/etc/passwd", src.join("sub/abs_link")).unwrap();
+
+        let archive = tmp.path().join(format!("pkg.{ext}"));
+        let rep = pack(&src, &archive, &opts(3)).unwrap();
+        assert_eq!(rep.symlinks, 1, "{ext}");
+        assert_eq!(rep.skipped, 1, "{ext}");
+
+        let out = tmp.path().join("out");
+        let extracted = common::unpack(&archive, &out, &ExtractOptions::default()).unwrap();
+        assert_eq!(extracted.symlinks, 1, "{ext}");
+        let link_path = out.join("pkg/sub/rel_link");
+        assert!(
+            fs::symlink_metadata(&link_path)
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "{ext}"
+        );
+        assert_eq!(
+            fs::read_link(&link_path).unwrap(),
+            PathBuf::from("../real.txt"),
+            "{ext}"
+        );
+        assert_eq!(fs::read(&link_path).unwrap(), b"hello symlink", "{ext}");
+        assert!(fs::symlink_metadata(out.join("pkg/sub/abs_link")).is_err());
+
+        // Explicit Skip policy skips safe symlinks too.
+        let skipped_out = tmp.path().join("out-skip");
+        let skip_rep = common::unpack(
+            &archive,
+            &skipped_out,
+            &ExtractOptions {
+                symlink_policy: SymlinkPolicy::Skip,
+                ..ExtractOptions::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(skip_rep.symlinks, 0, "{ext}");
+        assert_eq!(skip_rep.skipped, 1, "{ext}");
+        assert!(fs::symlink_metadata(skipped_out.join("pkg/sub/rel_link")).is_err());
+    }
+
+    // Follow policy packs symlink targets as regular files and breaks directory cycles.
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("cyclic");
+    fs::create_dir_all(src.join("a")).unwrap();
+    fs::write(src.join("target.txt"), b"followed").unwrap();
+    std::os::unix::fs::symlink("../target.txt", src.join("a/copy.txt")).unwrap();
+    std::os::unix::fs::symlink("..", src.join("a/loop")).unwrap();
+    let archive = tmp.path().join("follow.zip");
+    let rep = pack(
+        &src,
+        &archive,
+        &CreateOptions {
+            level: 1,
+            symlink_policy: SymlinkPolicy::Follow,
+            ..CreateOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(rep.symlinks, 0);
+    assert!(rep.skipped >= 1);
+    let out = tmp.path().join("out");
+    common::unpack(&archive, &out, &ExtractOptions::default()).unwrap();
+    let copy_path = out.join("cyclic/a/copy.txt");
+    assert!(fs::symlink_metadata(&copy_path).unwrap().is_file());
+    assert_eq!(fs::read(&copy_path).unwrap(), b"followed");
+}
+
 #[test]
 fn cancelling_extract_stops_before_later_files() {
     for ext in TREE_FORMATS {
@@ -848,5 +928,163 @@ fn case_colliding_apk_resources_fail_before_extracting_on_an_insensitive_volume(
             !out.exists(),
             "a name conflict must be detected before any files are extracted"
         );
+    }
+}
+
+#[test]
+fn glob_filters_and_flat_extract_work_across_compress_and_extract() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("proj");
+    fs::create_dir_all(src.join("src/sub")).unwrap();
+    fs::create_dir_all(src.join("node_modules/pkg")).unwrap();
+    fs::write(src.join("src/main.rs"), b"fn main() {}").unwrap();
+    fs::write(src.join("src/sub/lib.rs"), b"pub fn x() {}").unwrap();
+    fs::write(src.join("src/sub/main.rs"), b"fn alt() {}").unwrap();
+    fs::write(src.join("src/.DS_Store"), b"junk").unwrap();
+    fs::write(src.join("node_modules/pkg/index.js"), b"ignored").unwrap();
+
+    let archive = tmp.path().join("filtered.zip");
+    let create_opts = CreateOptions {
+        include_patterns: vec!["*.rs".into()],
+        exclude_patterns: vec![".DS_Store".into(), "node_modules/**".into()],
+        verify_after_create: true,
+        ..opts(3)
+    };
+    compress(
+        &[src],
+        &archive,
+        OutputFormat::Zip,
+        &create_opts,
+        &CancelToken::new(),
+        &mut NoProgress,
+    )
+    .unwrap();
+
+    let mut reader = rz_formats::open(&archive).unwrap();
+    let entries = reader.entries().unwrap();
+    let file_names: Vec<&str> = entries
+        .iter()
+        .filter(|e| e.kind == EntryKind::File)
+        .map(|e| e.path.as_str())
+        .collect();
+    assert_eq!(file_names.len(), 3);
+    assert!(file_names.iter().all(|n| n.ends_with(".rs")));
+
+    // Flat extraction with exclude filter keeps unique numbered names on basename collision.
+    let flat_out = tmp.path().join("flat");
+    let extract_opts = ExtractOptions {
+        exclude_patterns: vec!["lib.rs".into()],
+        flatten: true,
+        ..ExtractOptions::default()
+    };
+    unpack(&archive, &flat_out, &extract_opts).unwrap();
+    assert!(flat_out.join("main.rs").is_file());
+    assert!(flat_out.join("main (1).rs").is_file());
+    assert!(!flat_out.join("lib.rs").exists());
+}
+
+#[test]
+fn verify_before_delete_removes_sources_only_after_verified_publish() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src_dir = tmp.path().join("to_delete");
+    fs::create_dir_all(src_dir.join("nested")).unwrap();
+    let kept_excluded = src_dir.join("keep.tmp");
+    fs::write(src_dir.join("nested/doc.txt"), b"important data").unwrap();
+    fs::write(&kept_excluded, b"not archived").unwrap();
+
+    // Cancelled compression must never delete sources.
+    let cancel = CancelToken::new();
+    cancel.cancel();
+    let cancelled_out = tmp.path().join("cancelled.zip");
+    let del_opts = CreateOptions {
+        exclude_patterns: vec!["*.tmp".into()],
+        delete_sources_after_verify: true,
+        ..opts(3)
+    };
+    assert!(matches!(
+        compress(
+            std::slice::from_ref(&src_dir),
+            &cancelled_out,
+            OutputFormat::Zip,
+            &del_opts,
+            &cancel,
+            &mut NoProgress,
+        ),
+        Err(Error::Cancelled)
+    ));
+    assert!(src_dir.join("nested/doc.txt").is_file());
+    assert!(kept_excluded.is_file());
+
+    // Verified compression removes archived files & empty folders, preserving excluded files.
+    let good_out = tmp.path().join("verified.zip");
+    compress(
+        std::slice::from_ref(&src_dir),
+        &good_out,
+        OutputFormat::Zip,
+        &del_opts,
+        &CancelToken::new(),
+        &mut NoProgress,
+    )
+    .unwrap();
+    assert!(good_out.is_file());
+    assert!(!src_dir.join("nested/doc.txt").exists());
+    assert!(!src_dir.join("nested").exists());
+    assert!(kept_excluded.is_file());
+}
+
+#[test]
+fn numbered_zip_and_tar_volumes_open_extract_and_report_missing_parts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("payload");
+    fs::create_dir_all(&src).unwrap();
+    let mut state = 0x1234_5678_9abc_def0u64;
+    let data: Vec<u8> = (0..12_000)
+        .map(|_| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            (state >> 56) as u8
+        })
+        .collect();
+    fs::write(src.join("big.bin"), &data).unwrap();
+    fs::write(src.join("note.txt"), b"hello volumes").unwrap();
+
+    for (ext, chunk_size) in [("zip", 2048usize), ("tar", 4096), ("tar.gz", 1024)] {
+        let single = tmp.path().join(format!("whole.{ext}"));
+        compress(
+            std::slice::from_ref(&src),
+            &single,
+            OutputFormat::from_path(&single).unwrap(),
+            &opts(3),
+            &CancelToken::new(),
+            &mut NoProgress,
+        )
+        .unwrap();
+        let bytes = fs::read(&single).unwrap();
+        let base = tmp.path().join(format!("split.{ext}"));
+        let mut parts = Vec::new();
+        for (idx, chunk) in bytes.chunks(chunk_size).enumerate() {
+            let mut name = base.file_name().unwrap().to_os_string();
+            name.push(format!(".{:03}", idx + 1));
+            let part_path = base.with_file_name(name);
+            fs::write(&part_path, chunk).unwrap();
+            parts.push(part_path);
+        }
+        assert!(parts.len() >= 2, "expected multiple parts for {ext}");
+
+        let out = tmp.path().join(format!("out-{ext}"));
+        unpack(&parts[0], &out, &ExtractOptions::default()).unwrap();
+        assert_eq!(fs::read(out.join("payload/big.bin")).unwrap(), data);
+        assert_eq!(
+            fs::read(out.join("payload/note.txt")).unwrap(),
+            b"hello volumes"
+        );
+
+        // Removing the first part and opening a later part reports a clear missing-volume error.
+        fs::remove_file(&parts[0]).unwrap();
+        assert!(matches!(
+            rz_formats::open(&parts[1]),
+            Err(Error::Corrupt(_))
+        ));
     }
 }

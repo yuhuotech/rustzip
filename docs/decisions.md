@@ -499,3 +499,30 @@
 - macOS helper 独立使用 CryptoKit 验证原 Ed25519 消息；同卷 `RENAME_SWAP` 避免 `.app` 不存在的中间窗口。签名、Team、Bundle ID、版本、内部链接、ZIP 展开预算均校验，启动回执替代 Launch Services 接受启动作为成功标准。
 - 重用依赖树中的 `sysinfo` 0.31.4（MIT）、`windows-sys` / `libc`（MIT OR Apache-2.0）、`tar` / `flate2`（MIT OR Apache-2.0）与 `zip`（MIT）；不引入外部安装框架或 GPL/LGPL 静态依赖。平台 API 封装在 `rz-platform`，独立 updater 和 GUI 只经 `rz-app` 调用。
 - 开发与平台验收状态统一记录在 `cross-platform-auto-update-design.md`，代码完成不等于正式签名发布或交互式授权验收完成。
+
+## D72 安全符号链接、归档元数据扩展与来源安全标记继承
+
+- 扩展 `rz-core::Entry` 携带 `link_target`、`method`、`crc32`，并为 `ArchiveReader` 增加 `archive_comment()` 与 `is_solid()` 默认方法；修复 7z 读取器始终把 `Entry.encrypted` 标记为 `false` 的缺陷。
+- 引入 `SymlinkPolicy`（`Skip` / `Preserve` / `Follow`，解压仅支持 `Skip` / `Preserve`）：
+  - **压缩**：默认 `Preserve` 仅将非空、非绝对路径、不含盘符且不逃逸压缩根的相对符号链接写入支持符号链接的格式（ZIP / tar / 7z）；绝对路径或跳出压缩根的符号链接仍安全跳过并计入 `skipped`。显式选择 `Follow` 时跟随目标并按文件标识防目录环死循环；选择 `Skip` 时跳过全部符号链接。
+  - **解压**：默认 `Preserve` 仅在所有普通文件与目录提取完成后，延迟还原不逃逸解压根目录的安全相对符号链接，绝不改变 D11“写文件和建目录绝不经过已有符号链接”的不变量；绝对路径或逃逸 `..` 链接一律跳过并计入 `skipped`。
+  - **转换与对比**：流式转换（`rz-engine::transform`）在目标格式支持时保留安全内部相对符号链接，仍拒绝逃逸链接或不可保留的链接目标；压缩包对比（`rz-app::compare`）在两端均有 `link_target` 时直接比较链接目标，仅在缺少目标元数据时标为 `NotCompared`。
+- 在 `rz-platform` 封装跨平台来源安全标记继承：macOS 从源压缩包读取 `com.apple.quarantine` xattr 并写入解压出的普通文件（受控 `libc::getxattr`/`setxattr`，附 `// SAFETY:` 注释）；Windows 读取源压缩包的 `:Zone.Identifier` NTFS ADS 并写入解压出的普通文件。源无标记或目标文件系统不支持时静默跳过，不阻塞正常提取。
+- 文件校验（`rz-app::hash`）补齐 `CRC32`（复用已有 `crc32fast`），并支持对压缩包内单个普通文件按有界流式缓冲计算 CRC32 / SHA-256 / BLAKE3。
+
+## D73 压缩后校验删源、过滤规则、压缩算法扩展与 ZIP 增量添加
+
+- 遵循 `tech-spec.md` 第 5 节与 `product.md` 原则 3：`CreateOptions` 新增 `verify_after_create` 与 `delete_sources_after_verify`。启用删源时强制先完整读取校验新发布的归档（含分卷）条目数与字节流；任一步失败或取消绝不删除任何源文件。
+- 在 `rz-core` 提供零依赖 Glob 过滤（支持 `*`、`?`、`**` 匹配路径或文件名），接入压缩与解压的 `include_patterns` / `exclude_patterns`。
+- `CreateOptions` 新增可选压缩算法（ZIP：`Store`/`Deflate`/`Bzip2`/`Zstd`；7z：`Copy`/`Lzma2`/`Deflate`/`Bzip2`/`Zstd`）、7z 文件名加密开关 `encrypt_headers`（默认 `true`）及 ZIP 归档注释 `archive_comment`。均复用工作区已有依赖，不引入新外部 crate。
+- `rz-formats::zip_edit` 与 `rz-app::modify` 将 `Edit::Add` 接入 ZIP 增量复制/reflink 暂存快路径，复用未改动条目压缩流并校验后原子替换；并新增包内新建空目录（`Mkdir`）、跨目录移动（`Move`）、设置 ZIP 注释（`SetComment`）与修改/移除密码（`ChangePassword`）。
+- 分卷读取扩展支持 7-Zip 切分式 `.zip.001 / .zip.002 …` 及通用 `.tar.*.001` 切分卷，继续遵循缺卷拒绝打开原则。
+
+## D74 压缩包快速指纹密码匹配与端到端加密 WebDAV 同步
+
+- 延续 D4（不建官方用户体系）、D8（记住密码默认关闭、核心 crate 不碰网络、密钥入系统钥匙串）与 D48（最多 16 个候选且可取消），将密码本从“仅按压缩包文件名匹配、仅存本机”扩展为两阶段能力：**本地内容指纹匹配与加密导入/导出**，以及**可选的 BYOS（用户自带存储）WebDAV 端到端加密云同步**。
+- **快速指纹（避免大包全盘算 MD5 卡顿）**：在 `rz-app::passwords` 计算 `v1:b3s:<size>:<blake3_hex>`。小于等于 192 KiB 的文件对全文计算 BLAKE3；更大的文件对 `域标签 + 文件大小 + 头/中/尾各 64 KiB` 计算 BLAKE3（最多读取 192 KiB，O(1) 耗时且支持取消）。自动试密码优先级更新为：**内容指纹命中 → 归档文件名标签 → 密码本其余条目逆序**，仍受 16 个候选上限、`Zeroizing` 内存清理和不写日志约束。重名但内容和密码不同的归档自动附加短指纹后缀区分，不互相覆盖。
+- **元数据与密文隔离**：本地 `vault_meta.json`（原子写入，Unix `0600` 权限）仅记录标签对应的指纹列表、UTC 更新时间、软删除墓碑和上次同步 ETag，不存任何明文密码；密码本体继续存放在系统钥匙串。
+- **端到端加密 `.rzvault` 格式（RZV1）**：采用 PBKDF2-HMAC-SHA256（默认 600,000 轮，解密限定 100,000–5,000,000 轮）导出主密钥，经 HMAC-SHA256 域分离出独立加密密钥与认证密钥，以随机 16 字节 IV 做 AES-256-CBC（PKCS#7），再对完整头部与密文执行 Encrypt-then-MAC（HMAC-SHA256，`subtle::ConstantTimeEq` 恒定时间校验通过后才解密）；单文件硬上限 4 MiB。远端与导出的文件均不含明文密码、明文文件名或明文指纹。所有密钥材料与明文缓冲均以 `Zeroizing` 清理。双向合并按条目的更新时间戳与软删除墓碑确定性收敛；相同密码的同标签条目合并时保留双方指纹并集。
+- **同步协议只内置标准 WebDAV**：默认关闭；客户端不集成 Telegram Bot 或 Cloudflare 专有 API，而是通过 `rz-app::vault_sync` 定义 `VaultSyncBackend` / `SyncSecretStore` trait，并由 `rz-services::webdav` 复用 `ureq + rustls` 实现 HTTPS-only WebDAV 传输（禁用跨主机重定向防凭据泄露，15 秒超时，4 MiB 响应上限，支持 `OPTIONS`/`GET`/`PUT`/`MKCOL`、ETag/`If-Match` 乐观锁与冲突自动重拉合并，并将 401/403 鉴权失败与 429/503 限流明确区分）。WebDAV 密码与加密主口令存入独立系统钥匙串服务 `RustZIP-Sync`，绝不写入 `settings.json`。
+- **依赖许可**：全部复用工作区 `Cargo.lock` 既有依赖（`aes 0.9.3`、`cbc 0.2.1`、`hmac 0.13.0`、`pbkdf2 0.13.0`、`subtle 2.6.1`、`base64 0.22`、`url 2.5.8`），均为 MIT / Apache-2.0 / BSD-3-Clause，保持 `#![forbid(unsafe_code)]`。

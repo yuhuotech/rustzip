@@ -1,5 +1,8 @@
 //! Core types shared by every RustZIP layer.
 
+pub mod glob;
+pub use glob::{filter_allows, glob_match, pattern_matches_exclude, pattern_matches_include};
+
 use std::collections::HashSet;
 use std::io::Read;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -29,15 +32,30 @@ pub enum Error {
     Cancelled,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum EntryKind {
+    #[default]
     File,
     Dir,
     Symlink,
 }
 
+/// How symbolic links are handled during archive creation, extraction, and conversion.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum SymlinkPolicy {
+    /// Ignore symbolic links completely.
+    Skip,
+    /// Preserve or restore safe relative symbolic links that stay within the root;
+    /// absolute or escaping links are skipped safely.
+    #[default]
+    Preserve,
+    /// Follow symbolic links during compression and pack their target contents
+    /// (with cycle detection). On extraction this behaves like `Preserve`.
+    Follow,
+}
+
 /// One item inside an archive.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Entry {
     /// Index used to open the entry again with [`ArchiveReader::open`].
     pub index: usize,
@@ -50,6 +68,12 @@ pub struct Entry {
     pub modified: Option<i64>,
     pub encrypted: bool,
     pub unix_mode: Option<u32>,
+    /// Target path when `kind == EntryKind::Symlink` and the format exposes it.
+    pub link_target: Option<String>,
+    /// Compression method reported by the format (e.g. `"Deflate"`, `"LZMA2"`).
+    pub method: Option<String>,
+    /// CRC-32 checksum recorded in the archive metadata, when available.
+    pub crc32: Option<u32>,
 }
 
 /// What a format backend can do; the engine picks a strategy from this.
@@ -77,6 +101,14 @@ pub trait ArchiveReader: Send {
     fn set_decode_config(&mut self, _threads: usize, _memory_budget: u64) {}
     fn format_name(&self) -> &'static str;
     fn caps(&self) -> Caps;
+    /// Archive-level comment, if the format carries one.
+    fn archive_comment(&self) -> Option<String> {
+        None
+    }
+    /// Whether this specific archive uses solid compression.
+    fn is_solid(&self) -> bool {
+        self.caps().solid
+    }
     fn entries(&mut self) -> Result<Vec<Entry>>;
     /// Lists entries with cancellation and incremental metadata progress where supported.
     fn entries_with_progress(
@@ -198,6 +230,12 @@ pub trait ArchiveWriter: Send {
     fn add_dir(&mut self, entry: &NewEntry) -> Result<()>;
     /// Copies `src` into the archive as one file entry.
     fn add_file(&mut self, entry: &NewEntry, src: &mut dyn Read) -> Result<()>;
+    /// Stores a symbolic link entry pointing to `target`, when supported by the format.
+    fn add_symlink(&mut self, _entry: &NewEntry, _target: &str) -> Result<()> {
+        Err(Error::Unsupported(
+            "this format cannot store symbolic links".into(),
+        ))
+    }
     /// Adds many files at once, in iterator order.
     ///
     /// Backends override this to do better than one-by-one: 7z packs the files
@@ -214,6 +252,20 @@ pub trait ArchiveWriter: Send {
     }
     /// Writes trailing structures and flushes everything to disk.
     fn finish(self: Box<Self>) -> Result<()>;
+}
+
+/// Compression algorithm requested for archive creation.
+///
+/// `Auto` keeps the format's native default (Deflate for ZIP, LZMA2 for 7z, or Store when level=0).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum CompressionMethodChoice {
+    #[default]
+    Auto,
+    Store,
+    Deflate,
+    Bzip2,
+    Zstd,
+    Lzma2,
 }
 
 #[derive(Clone)]
@@ -234,6 +286,22 @@ pub struct CreateOptions {
     pub solid_block_size: Option<u64>,
     /// Uses backend default permissions instead of source-specific permissions.
     pub portable: bool,
+    /// How symbolic links encountered during compression are handled.
+    pub symlink_policy: SymlinkPolicy,
+    /// Compression algorithm override for ZIP / 7z output.
+    pub method: CompressionMethodChoice,
+    /// Encrypt archive headers / file names when a password is set (7z `-mhe`; default `true`).
+    pub encrypt_headers: bool,
+    /// Optional archive-level comment (ZIP only).
+    pub archive_comment: Option<String>,
+    /// Glob patterns selecting files to include (empty means include all).
+    pub include_patterns: Vec<String>,
+    /// Glob patterns excluding files or directories from being archived.
+    pub exclude_patterns: Vec<String>,
+    /// Read back and verify the newly created archive before completing.
+    pub verify_after_create: bool,
+    /// Delete archived sources only after the new archive is published and fully verified.
+    pub delete_sources_after_verify: bool,
 }
 
 impl std::fmt::Debug for CreateOptions {
@@ -248,6 +316,17 @@ impl std::fmt::Debug for CreateOptions {
             .field("dictionary_size", &self.dictionary_size)
             .field("solid_block_size", &self.solid_block_size)
             .field("portable", &self.portable)
+            .field("symlink_policy", &self.symlink_policy)
+            .field("method", &self.method)
+            .field("encrypt_headers", &self.encrypt_headers)
+            .field("has_archive_comment", &self.archive_comment.is_some())
+            .field("include_patterns", &self.include_patterns)
+            .field("exclude_patterns", &self.exclude_patterns)
+            .field("verify_after_create", &self.verify_after_create)
+            .field(
+                "delete_sources_after_verify",
+                &self.delete_sources_after_verify,
+            )
             .finish()
     }
 }
@@ -263,6 +342,14 @@ impl Default for CreateOptions {
             dictionary_size: None,
             solid_block_size: None,
             portable: false,
+            symlink_policy: SymlinkPolicy::Preserve,
+            method: CompressionMethodChoice::Auto,
+            encrypt_headers: true,
+            archive_comment: None,
+            include_patterns: Vec::new(),
+            exclude_patterns: Vec::new(),
+            verify_after_create: false,
+            delete_sources_after_verify: false,
         }
     }
 }

@@ -797,3 +797,135 @@ fn repair_command_reports_and_skips_a_corrupt_entry() {
     );
     assert!(!extracted.join("damaged.txt").exists());
 }
+
+#[test]
+fn version_list_verbose_json_hash_crc32_and_selective_flat_stdout_extract_work() {
+    let tmp = tempfile::tempdir().unwrap();
+    sample(tmp.path());
+    let archive = tmp.path().join("full.zip");
+
+    let ver = rz(&["--version"]);
+    assert!(ver.status.success());
+    assert!(s(&ver).0.contains("RustZIP "));
+
+    let created = rz(&[
+        "a",
+        p(&archive),
+        p(&tmp.path().join("proj")),
+        "-m",
+        "zstd",
+        "--comment",
+        "cli-release",
+        "--portable",
+        "--verify",
+        "-x",
+        "*.bin",
+    ]);
+    assert!(created.status.success(), "{:?}", s(&created));
+
+    let verbose = rz(&["l", p(&archive), "-v"]);
+    let (v_out, v_err) = s(&verbose);
+    assert!(verbose.status.success(), "{v_err}");
+    assert!(v_out.contains("Zstd"), "{v_out}");
+    assert!(v_out.contains("cli-release"), "{v_out}");
+    assert!(!v_out.contains("empty.bin"), "{v_out}");
+
+    let json = rz(&["l", p(&archive), "--json"]);
+    let (j_out, j_err) = s(&json);
+    assert!(json.status.success(), "{j_err}");
+    assert!(j_out.contains("\"format\": \"zip\""), "{j_out}");
+    assert!(j_out.contains("\"comment\": \"cli-release\""), "{j_out}");
+    assert!(j_out.contains("\"method\": \"Zstd\""), "{j_out}");
+
+    // Selective + stdout extract.
+    let to_stdout = rz(&["x", p(&archive), "proj/readme.txt", "--stdout"]);
+    assert!(to_stdout.status.success(), "{:?}", s(&to_stdout));
+    assert_eq!(s(&to_stdout).0, "hello rustzip");
+
+    // Flat extract with glob include.
+    let flat_dir = tmp.path().join("flat");
+    let flat = rz(&["e", p(&archive), "*.md", "-o", p(&flat_dir)]);
+    assert!(flat.status.success(), "{:?}", s(&flat));
+    assert_eq!(
+        fs::read_to_string(flat_dir.join("说明.md")).unwrap(),
+        "# 中文文件名"
+    );
+    assert!(!flat_dir.join("readme.txt").exists());
+
+    // Smart extract of archive with multiple loose files creates a named folder.
+    let loose = tmp.path().join("loose.zip");
+    write_zip(&loose, &[("one.txt", b"1"), ("two.txt", b"2")]);
+    let smart_out = tmp.path().join("smart");
+    let smart = rz(&["x", p(&loose), "-o", p(&smart_out), "--smart"]);
+    assert!(smart.status.success(), "{:?}", s(&smart));
+    assert_eq!(
+        fs::read_to_string(smart_out.join("loose/one.txt")).unwrap(),
+        "1"
+    );
+
+    // Hash with CRC32.
+    let sample_file = tmp.path().join("vec.bin");
+    fs::write(&sample_file, b"123456789").unwrap();
+    let crc = rz(&["h", p(&sample_file), "-a", "crc32"]);
+    assert!(crc.status.success(), "{:?}", s(&crc));
+    assert!(s(&crc).0.contains("CRC32  cbf43926"), "{}", s(&crc).0);
+}
+
+#[test]
+fn cli_edit_commands_and_convert_volumes_and_delete_sources_work() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src_dir = tmp.path().join("deleteme");
+    fs::create_dir_all(&src_dir).unwrap();
+    let f1 = src_dir.join("one.txt");
+    fs::write(&f1, b"first").unwrap();
+    let archive = tmp.path().join("editable.zip");
+
+    let created = rz(&["a", p(&archive), p(&src_dir), "--delete-sources"]);
+    assert!(created.status.success(), "{:?}", s(&created));
+    assert!(!f1.exists());
+    assert!(!src_dir.exists());
+
+    // u (add), mkdir, rn, d.
+    let extra = tmp.path().join("two.txt");
+    fs::write(&extra, b"second").unwrap();
+    assert!(rz(&["u", p(&archive), p(&extra), "--into", "deleteme"])
+        .status
+        .success());
+    assert!(rz(&["mkdir", p(&archive), "empty_folder"]).status.success());
+    assert!(rz(&["rn", p(&archive), "deleteme/two.txt", "renamed.txt"])
+        .status
+        .success());
+    assert!(rz(&["d", p(&archive), "deleteme/one.txt"]).status.success());
+
+    let listed = rz(&["l", p(&archive)]);
+    let (out, err) = s(&listed);
+    assert!(listed.status.success(), "{err}");
+    assert!(out.contains("deleteme/renamed.txt"), "{out}");
+    assert!(out.contains("empty_folder/"), "{out}");
+    assert!(!out.contains("deleteme/one.txt"), "{out}");
+
+    // Convert with volume output (-v).
+    let mut state = 0xfeed_face_cafe_babe_u64;
+    let big_bytes: Vec<u8> = (0..180_000)
+        .map(|_| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            (state >> 56) as u8
+        })
+        .collect();
+    let big_src = tmp.path().join("big.bin");
+    fs::write(&big_src, &big_bytes).unwrap();
+    let big_zip = tmp.path().join("big.zip");
+    assert!(rz(&["a", p(&big_zip), p(&big_src), "-l", "0"])
+        .status
+        .success());
+
+    let vol_7z = tmp.path().join("converted.7z");
+    let conv = rz(&["c", p(&big_zip), p(&vol_7z), "-v", "64K", "-l", "0"]);
+    assert!(conv.status.success(), "{:?}", s(&conv));
+    let part1 = tmp.path().join("converted.7z.001");
+    let part2 = tmp.path().join("converted.7z.002");
+    assert!(part1.is_file() && part2.is_file());
+    assert!(rz(&["t", p(&part1)]).status.success());
+}

@@ -44,7 +44,20 @@ fn helper_path() -> Result<PathBuf> {
     ))
 }
 
-fn read_bounded_png(mut reader: impl Read) -> Result<Vec<u8>> {
+pub struct RenderedPdfPage {
+    pub png: Vec<u8>,
+    pub page: usize,
+    pub total_pages: usize,
+}
+
+fn read_bounded_page_output(mut reader: impl Read) -> Result<(Vec<u8>, usize)> {
+    let mut header = [0_u8; 4];
+    reader.read_exact(&mut header).map_err(|_| {
+        Error::Unsupported(
+            "PDF preview could not be rendered; open it with a system PDF viewer".into(),
+        )
+    })?;
+    let total_pages = u32::from_le_bytes(header) as usize;
     let mut output = Vec::new();
     let mut buffer = [0_u8; 32 * 1024];
     loop {
@@ -69,7 +82,7 @@ fn read_bounded_png(mut reader: impl Read) -> Result<Vec<u8>> {
             "PDF preview image exceeds the pixel limit".into(),
         ));
     }
-    Ok(output)
+    Ok((output, total_pages.max(1)))
 }
 
 fn terminate_child(child: &mut Child, reader: JoinHandle<()>) {
@@ -79,15 +92,26 @@ fn terminate_child(child: &mut Child, reader: JoinHandle<()>) {
 }
 
 /// Renders the first page under the helper's heap, pixel, and output limits.
+#[allow(dead_code)]
 pub fn render_first_page(pdf: &[u8], cancel: &CancelToken) -> Result<Vec<u8>> {
+    render_page(pdf, 1, cancel).map(|rendered| rendered.png)
+}
+
+/// Renders a 1-based page under the helper's heap, pixel, and output limits and returns
+/// the rendered PNG along with total page count.
+pub fn render_page(pdf: &[u8], page: usize, cancel: &CancelToken) -> Result<RenderedPdfPage> {
     if pdf.len() > MAX_PDF_INPUT {
         return Err(Error::LimitExceeded(
             "PDF source exceeds the preview input limit".into(),
         ));
     }
     cancel.check()?;
+    let page = page.max(1);
     let helper = helper_path()?;
     let mut child = Command::new(helper)
+        .arg("--page")
+        .arg(page.to_string())
+        .arg("--with-page-count")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -104,7 +128,7 @@ pub fn render_first_page(pdf: &[u8], cancel: &CancelToken) -> Result<Vec<u8>> {
     let reader = match thread::Builder::new()
         .name("rustzip-pdf-output".into())
         .spawn(move || {
-            let _ = sender.send(read_bounded_png(stdout));
+            let _ = sender.send(read_bounded_page_output(stdout));
         }) {
         Ok(reader) => reader,
         Err(error) => {
@@ -149,7 +173,7 @@ pub fn render_first_page(pdf: &[u8], cancel: &CancelToken) -> Result<Vec<u8>> {
         }
 
         match receiver.try_recv() {
-            Ok(Ok(bytes)) => output = Some(bytes),
+            Ok(Ok(result)) => output = Some(result),
             Ok(Err(error)) => {
                 terminate_child(&mut child, reader);
                 return Err(error);
@@ -165,7 +189,7 @@ pub fn render_first_page(pdf: &[u8], cancel: &CancelToken) -> Result<Vec<u8>> {
 
         match child.try_wait() {
             Ok(Some(status)) => {
-                let output = match output {
+                let (png, total_pages) = match output {
                     Some(output) => output,
                     None => match receiver.recv_timeout(Duration::from_secs(1)) {
                         Ok(Ok(output)) => output,
@@ -182,7 +206,11 @@ pub fn render_first_page(pdf: &[u8], cancel: &CancelToken) -> Result<Vec<u8>> {
                             .into(),
                     ));
                 }
-                return Ok(output);
+                return Ok(RenderedPdfPage {
+                    png,
+                    page,
+                    total_pages,
+                });
             }
             Ok(None) => {}
             Err(error) => {

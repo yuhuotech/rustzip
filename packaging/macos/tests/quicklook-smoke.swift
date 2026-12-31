@@ -3,7 +3,7 @@ import Foundation
 @main
 enum QuickLookSmoke {
     static func main() throws {
-        guard CommandLine.arguments.count == 8 else {
+        guard CommandLine.arguments.count == 9 else {
             throw NSError(domain: "RustZIPQuickLookSmoke", code: 1)
         }
         let normal = try ZipIndex.read(URL(fileURLWithPath: CommandLine.arguments[1]))
@@ -26,6 +26,14 @@ enum QuickLookSmoke {
               encrypted.entries.dropFirst().allSatisfy({ !$0.encrypted })
         else {
             throw NSError(domain: "RustZIPQuickLookSmoke", code: 5)
+        }
+
+        let gbk = try ZipIndex.read(URL(fileURLWithPath: CommandLine.arguments[8]))
+        guard gbk.totalEntries == 2,
+              gbk.entries.map(\.name).contains("中文目录/测试报告.txt"),
+              gbk.entries.map(\.name).contains("中文目录/财务明细.csv")
+        else {
+            throw NSError(domain: "RustZIPQuickLookSmoke", code: 8)
         }
 
         for (path, expected) in [

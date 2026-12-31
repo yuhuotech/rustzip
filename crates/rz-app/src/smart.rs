@@ -114,6 +114,7 @@ mod tests {
             modified: None,
             encrypted: false,
             unix_mode: None,
+            ..Entry::default()
         }
     }
 

@@ -4,7 +4,9 @@ import sys
 import zipfile
 from pathlib import Path
 
-base, zip64, malformed, oversized, multi_disk, bad_zip64, encrypted = map(Path, sys.argv[1:])
+base, zip64, malformed, oversized, multi_disk, bad_zip64, encrypted, gbk_zip = map(
+    Path, sys.argv[1:]
+)
 with zipfile.ZipFile(base, "w") as archive:
     archive.writestr("readme.txt", "preview only")
     archive.writestr("資料/數據.csv", "x,y\n1,2")
@@ -61,3 +63,67 @@ if encrypted_entry[name_start : name_start + len(b"readme.txt")] != b"readme.txt
 flags = struct.unpack_from("<H", encrypted_entry, central_offset + 8)[0]
 struct.pack_into("<H", encrypted_entry, central_offset + 8, flags | 1)
 encrypted.write_bytes(encrypted_entry)
+
+# Build a legacy Windows-style GBK ZIP without the UTF-8 flag bit (bit 11 = 0).
+def write_raw_zip(dest: Path, raw_entries: list[tuple[bytes, bytes]]) -> None:
+    local_parts = bytearray()
+    central_parts = bytearray()
+    for raw_name, payload in raw_entries:
+        offset = len(local_parts)
+        crc = zipfile.zlib.crc32(payload) & 0xFFFFFFFF
+        local_parts += struct.pack(
+            "<IHHHHHIIIHH",
+            0x04034B50,
+            20,
+            0,
+            0,
+            0,
+            0,
+            crc,
+            len(payload),
+            len(payload),
+            len(raw_name),
+            0,
+        )
+        local_parts += raw_name + payload
+        central_parts += struct.pack(
+            "<IHHHHHHIIIHHHHHII",
+            0x02014B50,
+            20,
+            20,
+            0,
+            0,
+            0,
+            0,
+            crc,
+            len(payload),
+            len(payload),
+            len(raw_name),
+            0,
+            0,
+            0,
+            0,
+            0,
+            offset,
+        )
+        central_parts += raw_name
+    eocd_rec = struct.pack(
+        "<IHHHHIIH",
+        0x06054B50,
+        0,
+        0,
+        len(raw_entries),
+        len(raw_entries),
+        len(central_parts),
+        len(local_parts),
+        0,
+    )
+    dest.write_bytes(bytes(local_parts + central_parts + eocd_rec))
+
+write_raw_zip(
+    gbk_zip,
+    [
+        ("中文目录/测试报告.txt".encode("gbk"), b"gbk payload"),
+        ("中文目录/财务明细.csv".encode("gbk"), b"a,b\n1,2"),
+    ],
+)

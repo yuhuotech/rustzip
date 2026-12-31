@@ -6,12 +6,20 @@
 
 use keyring::Entry;
 use rz_app::passwords::SecretStore;
+use rz_app::vault_sync::SyncSecretStore;
 use rz_core::{Error, Result};
+use zeroize::Zeroizing;
 
 const SERVICE: &str = "RustZIP";
+const SYNC_SERVICE: &str = "RustZIP-Sync";
 const INDEX: &str = "__labels__";
+const SYNC_WEBDAV_PASSWORD_KEY: &str = "webdav_password";
+const SYNC_VAULT_PASSPHRASE_KEY: &str = "vault_passphrase";
 
 pub struct KeychainStore;
+
+/// Isolated OS keychain slots for cloud sync credentials (never mixed into password labels).
+pub struct KeychainSyncSecrets;
 
 impl KeychainStore {
     /// Whether the system keychain can be used here. Headless Linux has no Secret Service.
@@ -151,6 +159,72 @@ impl SecretStore for KeychainStore {
     }
     fn labels(&self) -> Vec<String> {
         Backend { service: SERVICE }.labels()
+    }
+}
+
+impl SyncSecretStore for KeychainSyncSecrets {
+    fn get_webdav_password(&self) -> Result<Option<Zeroizing<String>>> {
+        Backend {
+            service: SYNC_SERVICE,
+        }
+        .read_secret(SYNC_WEBDAV_PASSWORD_KEY)
+        .map(|opt| opt.map(Zeroizing::new))
+    }
+
+    fn set_webdav_password(&self, secret: &str) -> Result<()> {
+        Backend {
+            service: SYNC_SERVICE,
+        }
+        .entry(SYNC_WEBDAV_PASSWORD_KEY)
+        .ok_or_else(|| keychain_error("unavailable"))?
+        .set_password(secret)
+        .map_err(keychain_error)
+    }
+
+    fn delete_webdav_password(&self) -> Result<()> {
+        if let Some(entry) = (Backend {
+            service: SYNC_SERVICE,
+        })
+        .entry(SYNC_WEBDAV_PASSWORD_KEY)
+        {
+            match entry.delete_credential() {
+                Ok(()) | Err(keyring::Error::NoEntry) => {}
+                Err(e) => return Err(keychain_error(e)),
+            }
+        }
+        Ok(())
+    }
+
+    fn get_vault_passphrase(&self) -> Result<Option<Zeroizing<String>>> {
+        Backend {
+            service: SYNC_SERVICE,
+        }
+        .read_secret(SYNC_VAULT_PASSPHRASE_KEY)
+        .map(|opt| opt.map(Zeroizing::new))
+    }
+
+    fn set_vault_passphrase(&self, secret: &str) -> Result<()> {
+        Backend {
+            service: SYNC_SERVICE,
+        }
+        .entry(SYNC_VAULT_PASSPHRASE_KEY)
+        .ok_or_else(|| keychain_error("unavailable"))?
+        .set_password(secret)
+        .map_err(keychain_error)
+    }
+
+    fn delete_vault_passphrase(&self) -> Result<()> {
+        if let Some(entry) = (Backend {
+            service: SYNC_SERVICE,
+        })
+        .entry(SYNC_VAULT_PASSPHRASE_KEY)
+        {
+            match entry.delete_credential() {
+                Ok(()) | Err(keyring::Error::NoEntry) => {}
+                Err(e) => return Err(keychain_error(e)),
+            }
+        }
+        Ok(())
     }
 }
 

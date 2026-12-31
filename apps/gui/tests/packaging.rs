@@ -63,12 +63,37 @@ fn windows_open_with_and_extract_support_the_same_archive_extensions() {
         }
     }
     assert_eq!(open, extract);
-    assert_eq!(rar_entries, 3);
+    assert_eq!(rar_entries, 7);
+    assert!(WINDOWS.contains("--extract-here"));
+    assert!(WINDOWS.contains("--extract-named"));
+    assert!(WINDOWS.contains("--extract-to"));
     for extension in [
         "zip", "7z", "rar", "lz4", "iso", "cab", "cpio", "deb", "rpm", "chm", "wim", "dmg",
     ] {
         assert!(open.contains(extension), "{extension} is missing");
     }
+}
+
+#[test]
+fn linux_deb_appimage_and_win11_shell_ext_artifacts_are_present() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let deb = std::fs::read_to_string(root.join("packaging/linux/build-deb.sh")).unwrap();
+    let appimage = std::fs::read_to_string(root.join("packaging/linux/build-appimage.sh")).unwrap();
+    for script in [&deb, &appimage] {
+        assert!(script.contains("RZ_WITH_RAR"));
+        assert!(script.contains("rz-pdf-renderer"));
+        assert!(script.contains("rz-video-renderer"));
+        assert!(script.contains("unrar.txt"));
+    }
+    let manifest =
+        std::fs::read_to_string(root.join("apps/shell-ext/windows/AppxManifest.xml")).unwrap();
+    let cpp =
+        std::fs::read_to_string(root.join("apps/shell-ext/windows/explorer_command.cpp")).unwrap();
+    assert!(manifest.contains("FileExplorerContextMenus"));
+    assert!(manifest.contains("8C4199D7-7A6E-4D62-A173-74E71B44A901"));
+    assert!(cpp.contains("IExplorerCommand"));
+    assert!(cpp.contains("--extract-named"));
+    assert!(cpp.contains("--extract-to"));
 }
 
 #[test]

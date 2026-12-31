@@ -2,6 +2,7 @@
 
 use rz_app::browse::natural_cmp;
 use std::cmp::Ordering;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -36,6 +37,8 @@ pub struct RecentList {
     pub sort: RecentSort,
     pub ascending: bool,
     pub selected: Option<PathBuf>,
+    /// Multi-selected items for batch actions (e.g. extract each archive to its own folder).
+    pub marked: BTreeSet<PathBuf>,
     /// Folders before files, whatever the order (the folder listing).
     pub dirs_first: bool,
 }
@@ -48,6 +51,7 @@ impl Default for RecentList {
             sort: RecentSort::Modified,
             ascending: false,
             selected: None,
+            marked: BTreeSet::new(),
             dirs_first: false,
         }
     }
@@ -71,7 +75,36 @@ impl RecentList {
         {
             self.selected = None;
         }
+        self.marked
+            .retain(|path| self.items.iter().any(|i| &i.path == path));
         self.resort();
+    }
+
+    pub fn toggle_mark(&mut self, path: PathBuf) {
+        if !self.marked.remove(&path) {
+            self.marked.insert(path.clone());
+        }
+        self.selected = Some(path);
+    }
+
+    pub fn select_only(&mut self, path: PathBuf) {
+        self.marked.clear();
+        self.marked.insert(path.clone());
+        self.selected = Some(path);
+    }
+
+    /// Existing archive files currently multi-selected in this list.
+    pub fn selected_archives(&self) -> Vec<PathBuf> {
+        self.items
+            .iter()
+            .filter(|item| {
+                item.exists
+                    && !item.is_dir
+                    && self.marked.contains(&item.path)
+                    && looks_like_archive(&item.name)
+            })
+            .map(|item| item.path.clone())
+            .collect()
     }
 
     /// A click on a column title: sort by it, or reverse the order if it already is.
@@ -197,9 +230,26 @@ pub fn looks_like_archive(name: &str) -> bool {
         || lower.rfind(".z").is_some_and(|at| {
             lower[at + 2..].len() == 2 && lower[at + 2..].bytes().all(|b| b.is_ascii_digit())
         })
-        || lower.rfind(".7z.").is_some_and(|at| {
-            let suffix = &lower[at + 4..];
-            suffix.len() == 3 && suffix.bytes().all(|b| b.is_ascii_digit())
+        || [
+            ".7z.",
+            ".zip.",
+            ".tar.",
+            ".tar.gz.",
+            ".tgz.",
+            ".tar.xz.",
+            ".txz.",
+            ".tar.zst.",
+            ".tzst.",
+            ".tar.bz2.",
+            ".tbz2.",
+            ".tar.lz4.",
+        ]
+        .iter()
+        .any(|prefix| {
+            lower.rfind(prefix).is_some_and(|at| {
+                let suffix = &lower[at + prefix.len()..];
+                suffix.len() == 3 && suffix.bytes().all(|b| b.is_ascii_digit())
+            })
         })
 }
 

@@ -3540,7 +3540,7 @@ checksum = "4b0d73e1bc02eef886a5947f41b8512708792e9e5d3053d181843311a487f96f"
 
 [[package]]
 name = "gpui-probe"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "gpui-kit",
 ]
@@ -7011,7 +7011,7 @@ dependencies = [
 
 [[package]]
 name = "rustzip-gui"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "chrono",
  "ed25519-dalek",
@@ -7051,7 +7051,7 @@ checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 
 [[package]]
 name = "rz"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "ctrlc",
  "rpassword",
@@ -7064,12 +7064,19 @@ dependencies = [
 
 [[package]]
 name = "rz-app"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
+ "aes 0.9.3",
  "blake3",
+ "cbc 0.2.1",
+ "chardetng",
+ "crc32fast",
  "ed25519-dalek",
+ "encoding_rs",
  "flate2",
  "getrandom 0.4.3",
+ "hmac 0.13.0",
+ "pbkdf2 0.13.0",
  "rz-core",
  "rz-engine",
  "rz-formats",
@@ -7078,29 +7085,31 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.1",
+ "subtle",
  "tar",
  "tempfile",
+ "url",
  "zeroize",
  "zip",
 ]
 
 [[package]]
 name = "rz-audio-preview"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "symphonia",
 ]
 
 [[package]]
 name = "rz-core"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "rz-engine"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "blake3",
  "rz-core",
@@ -7115,7 +7124,7 @@ dependencies = [
 
 [[package]]
 name = "rz-ffi"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "libarchive2-sys",
  "tempfile",
@@ -7126,7 +7135,7 @@ dependencies = [
 
 [[package]]
 name = "rz-formats"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "apfs-core",
  "base64 0.22.1",
@@ -7161,7 +7170,7 @@ dependencies = [
 
 [[package]]
 name = "rz-pdf-renderer"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "flate2",
  "hayro",
@@ -7170,7 +7179,7 @@ dependencies = [
 
 [[package]]
 name = "rz-platform"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "dirs 6.0.0",
  "libc",
@@ -7182,11 +7191,11 @@ dependencies = [
 
 [[package]]
 name = "rz-preview-budget"
-version = "0.1.7"
+version = "0.1.8"
 
 [[package]]
 name = "rz-release"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "ed25519-dalek",
  "getrandom 0.4.3",
@@ -7199,8 +7208,9 @@ dependencies = [
 
 [[package]]
 name = "rz-services"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
+ "base64 0.22.1",
  "keyring",
  "rz-app",
  "rz-core",
@@ -7212,7 +7222,7 @@ dependencies = [
 
 [[package]]
 name = "rz-updater"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "ed25519-dalek",
  "flate2",
@@ -7225,7 +7235,7 @@ dependencies = [
 
 [[package]]
 name = "rz-video-renderer"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "image",
  "mp4",

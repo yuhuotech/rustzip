@@ -1,6 +1,9 @@
 use crate::parallel_deflate::{pack_entry, worker_count as deflate_worker_count};
 use crate::zip_fmt::{map_err, unix_to_dos};
-use rz_core::{resolve_threads, ArchiveWriter, CreateOptions, Error, FileSource, NewEntry, Result};
+use rz_core::{
+    resolve_threads, ArchiveWriter, CompressionMethodChoice, CreateOptions, Error, FileSource,
+    NewEntry, Result,
+};
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{BufWriter, Cursor, Read, Write};
@@ -17,19 +20,50 @@ const LARGE_FILE: u64 = 32 << 20;
 
 #[derive(Clone)]
 struct Settings {
+    method: CompressionMethod,
     level: u32,
     password: Option<String>,
     portable: bool,
 }
 
+fn zstd_level_for(level: u32) -> i64 {
+    const TABLE: [i64; 10] = [1, 1, 3, 5, 7, 9, 11, 14, 17, 19];
+    TABLE[level.min(9) as usize]
+}
+
+fn resolve_zip_method(opts: &CreateOptions) -> Result<(CompressionMethod, u32)> {
+    let level = opts.level.min(9);
+    match opts.method {
+        CompressionMethodChoice::Auto => {
+            if level == 0 {
+                Ok((CompressionMethod::Stored, 0))
+            } else {
+                Ok((CompressionMethod::Deflated, level))
+            }
+        }
+        CompressionMethodChoice::Store => Ok((CompressionMethod::Stored, 0)),
+        CompressionMethodChoice::Deflate => Ok((CompressionMethod::Deflated, level.max(1))),
+        CompressionMethodChoice::Bzip2 => Ok((CompressionMethod::Bzip2, level.max(1))),
+        CompressionMethodChoice::Zstd => Ok((CompressionMethod::Zstd, level.max(1))),
+        CompressionMethodChoice::Lzma2 => Err(Error::Unsupported(
+            "LZMA2 compression is not supported for ZIP output; use Deflate, Zstd, Bzip2 or Store"
+                .into(),
+        )),
+    }
+}
+
 impl Settings {
     fn options(&self, e: &NewEntry, is_dir: bool) -> SimpleFileOptions {
         let mut o = SimpleFileOptions::default().large_file(e.size >= u64::from(u32::MAX));
-        o = if self.level == 0 {
+        o = if is_dir || self.method == CompressionMethod::Stored {
             o.compression_method(CompressionMethod::Stored)
         } else {
-            o.compression_method(CompressionMethod::Deflated)
-                .compression_level(Some(i64::from(self.level)))
+            let level = match self.method {
+                CompressionMethod::Zstd => zstd_level_for(self.level),
+                _ => i64::from(self.level),
+            };
+            o.compression_method(self.method)
+                .compression_level(Some(level))
         };
         if self.portable {
             let mode = if is_dir { 0o755 } else { 0o644 };
@@ -64,17 +98,30 @@ pub struct ZipOut {
 }
 
 impl ZipOut {
-    pub fn new(file: File, opts: &CreateOptions) -> Self {
-        Self {
-            writer: ZipWriter::new(BufWriter::with_capacity(256 * 1024, file)),
+    pub fn new(file: File, opts: &CreateOptions) -> Result<Self> {
+        let (method, level) = resolve_zip_method(opts)?;
+        let mut writer = ZipWriter::new(BufWriter::with_capacity(256 * 1024, file));
+        if let Some(comment) = opts.archive_comment.as_deref() {
+            if comment.len() > usize::from(u16::MAX) {
+                return Err(Error::LimitExceeded(
+                    "ZIP archive comment exceeds 65535 bytes".into(),
+                ));
+            }
+            if !comment.is_empty() {
+                writer.set_comment(comment).map_err(map_err)?;
+            }
+        }
+        Ok(Self {
+            writer,
             settings: Settings {
-                level: opts.level.min(9),
+                method,
+                level,
                 password: opts.password.clone().filter(|p| !p.is_empty()),
                 portable: opts.portable,
             },
             threads: resolve_threads(opts.threads),
             memory_budget: opts.memory_budget,
-        }
+        })
     }
 
     fn merge(&mut self, bytes: Vec<u8>) -> Result<()> {
@@ -124,6 +171,22 @@ impl ArchiveWriter for ZipOut {
         let opts = self.settings.options(e, true);
         self.writer
             .add_directory(e.name.as_str(), opts)
+            .map_err(map_err)
+    }
+
+    fn add_symlink(&mut self, e: &NewEntry, target: &str) -> Result<()> {
+        let mut opts = SimpleFileOptions::default()
+            .compression_method(CompressionMethod::Stored)
+            .system(System::Unix)
+            .unix_permissions(0o120777);
+        if let Some(dt) = e.modified.and_then(unix_to_dos) {
+            opts = opts.last_modified_time(dt);
+        }
+        if let Some(pw) = &self.settings.password {
+            opts = opts.with_aes_encryption(AesMode::Aes256, pw);
+        }
+        self.writer
+            .add_symlink(e.name.as_str(), target, opts)
             .map_err(map_err)
     }
 
@@ -212,7 +275,10 @@ impl ArchiveWriter for ZipOut {
                             )?;
                         }
                         let deflate_workers = deflate_worker_count(threads, budget);
-                        if settings.password.is_none() && settings.level > 0 && deflate_workers > 1
+                        if settings.method == CompressionMethod::Deflated
+                            && settings.password.is_none()
+                            && settings.level > 0
+                            && deflate_workers > 1
                         {
                             let packed = pack_entry(
                                 &entry,
@@ -314,7 +380,8 @@ mod tests {
                 portable: true,
                 ..CreateOptions::default()
             },
-        );
+        )
+        .unwrap();
         let directory = NewEntry {
             name: "folder".into(),
             size: 0,
@@ -335,5 +402,53 @@ mod tests {
         let entries = reader.entries().unwrap();
         assert_eq!(entries[0].unix_mode, Some(0o040755));
         assert_eq!(entries[1].unix_mode, Some(0o100644));
+    }
+
+    #[test]
+    fn zip_supports_method_choices_and_archive_comment() {
+        let temp = tempfile::tempdir().unwrap();
+        for (method, expected_name) in [
+            (CompressionMethodChoice::Store, "Store"),
+            (CompressionMethodChoice::Deflate, "Deflate"),
+            (CompressionMethodChoice::Bzip2, "BZip2"),
+            (CompressionMethodChoice::Zstd, "Zstd"),
+        ] {
+            let path = temp.path().join(format!("{expected_name}.zip"));
+            let opts = CreateOptions {
+                threads: 1,
+                level: 5,
+                method,
+                archive_comment: Some(format!("comment-{expected_name}")),
+                ..CreateOptions::default()
+            };
+            let mut writer = ZipOut::new(File::create(&path).unwrap(), &opts).unwrap();
+            let data = b"compressible sample payload ".repeat(32);
+            let entry = NewEntry {
+                name: "sample.txt".into(),
+                size: data.len() as u64,
+                unix_mode: None,
+                modified: None,
+            };
+            writer
+                .add_file(&entry, &mut Cursor::new(data.as_slice()))
+                .unwrap();
+            Box::new(writer).finish().unwrap();
+
+            let mut reader = crate::open(&path).unwrap();
+            assert_eq!(
+                reader.archive_comment().as_deref(),
+                Some(format!("comment-{expected_name}").as_str())
+            );
+            let entries = reader.entries().unwrap();
+            assert_eq!(entries.len(), 1);
+            assert_eq!(entries[0].method.as_deref(), Some(expected_name));
+            let mut got = Vec::new();
+            reader
+                .open(&entries[0])
+                .unwrap()
+                .read_to_end(&mut got)
+                .unwrap();
+            assert_eq!(got, data);
+        }
     }
 }

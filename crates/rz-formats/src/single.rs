@@ -133,6 +133,9 @@ impl ArchiveReader for SingleReader {
             modified: rz_platform::mtime_of(&meta),
             encrypted: false,
             unix_mode: None,
+            link_target: None,
+            method: Some(self.format_name().to_string()),
+            crc32: None,
         }])
     }
 
@@ -155,6 +158,9 @@ impl ArchiveReader for SingleReader {
             modified: rz_platform::mtime_of(&meta),
             encrypted: false,
             unix_mode: None,
+            link_target: None,
+            method: Some(self.format_name().to_string()),
+            crc32: None,
         }])
     }
 

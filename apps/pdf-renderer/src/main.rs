@@ -62,9 +62,44 @@ fn output_dimensions(width: f64, height: f64) -> Result<(f64, u16, u16), &'stati
     Ok((scale, output_width, output_height))
 }
 
-fn render_first_page(input: Vec<u8>) -> Result<Vec<u8>, &'static str> {
+struct RenderArgs {
+    page: usize,
+    with_page_count: bool,
+}
+
+fn parse_args() -> Result<RenderArgs, &'static str> {
+    let mut page = 1usize;
+    let mut with_page_count = false;
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--page" => {
+                let value = args.next().ok_or("missing value for --page")?;
+                page = value
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|n| *n >= 1)
+                    .ok_or("invalid --page value")?;
+            }
+            "--with-page-count" => with_page_count = true,
+            _ => return Err("unknown argument"),
+        }
+    }
+    Ok(RenderArgs {
+        page,
+        with_page_count,
+    })
+}
+
+fn render_page(input: Vec<u8>, page_number: usize) -> Result<(Vec<u8>, u32), &'static str> {
     let pdf = Pdf::new(Arc::new(input)).map_err(|_| "PDF parsing failed")?;
-    let page = pdf.pages().first().ok_or("PDF has no pages")?;
+    let pages = pdf.pages();
+    let total_pages = u32::try_from(pages.len()).unwrap_or(u32::MAX);
+    let index = page_number
+        .checked_sub(1)
+        .filter(|i| *i < pages.len())
+        .ok_or("PDF page index is out of range")?;
+    let page = pages.get(index).ok_or("PDF has no pages")?;
     let (width, height) = page.render_dimensions();
     let (width, height) = (f64::from(width), f64::from(height));
     let (scale, output_width, output_height) = output_dimensions(width, height)?;
@@ -86,14 +121,20 @@ fn render_first_page(input: Vec<u8>) -> Result<Vec<u8>, &'static str> {
     if png.len() > MAX_OUTPUT_BYTES {
         return Err("PDF preview image exceeds the output limit");
     }
-    Ok(png)
+    Ok((png, total_pages))
 }
 
 fn run() -> Result<(), &'static str> {
+    let args = parse_args()?;
     let input = read_bounded_pdf()?;
-    let png = render_first_page(input)?;
+    let (png, total_pages) = render_page(input, args.page)?;
     let stdout = std::io::stdout();
     let mut writer = stdout.lock();
+    if args.with_page_count {
+        writer
+            .write_all(&total_pages.to_le_bytes())
+            .map_err(|_| "preview output failed")?;
+    }
     writer
         .write_all(&png)
         .map_err(|_| "preview output failed")?;

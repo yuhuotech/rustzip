@@ -249,6 +249,7 @@ impl MainView {
         }
         self.tools.busy = true;
         let vault = self.vault.clone();
+        let saved_label = label.clone();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
@@ -264,8 +265,15 @@ impl MainView {
                 this.tools.busy = false;
                 match result {
                     Ok(true) => {
+                        this.vault_meta.record_upsert(
+                            &saved_label,
+                            None,
+                            crate::vault_ui::now_unix_secs(),
+                        );
+                        this.save_vault_meta(cx);
                         this.close_overlay(cx);
                         this.refresh_password_book(cx);
+                        this.schedule_auto_vault_sync(cx);
                     }
                     other => {
                         let key = if matches!(other, Ok(false)) {
@@ -294,6 +302,7 @@ impl MainView {
             return;
         };
         let (vault, label) = (self.vault.clone(), label.clone());
+        let deleted_label = label.clone();
         self.tools.busy = true;
         cx.spawn(async move |this, cx| {
             let result = cx
@@ -304,8 +313,12 @@ impl MainView {
                 this.tools.busy = false;
                 match result {
                     Ok(()) => {
+                        this.vault_meta
+                            .record_delete(&deleted_label, crate::vault_ui::now_unix_secs());
+                        this.save_vault_meta(cx);
                         this.close_overlay(cx);
                         this.refresh_password_book(cx);
+                        this.schedule_auto_vault_sync(cx);
                     }
                     Err(_) => {
                         this.tools.error = Some(this.tool_text("vault_error").into());
@@ -438,6 +451,10 @@ impl MainView {
 
     pub fn render_tools_toolbar(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = palette(cx);
+        let syncing = matches!(
+            self.vault_sync_status,
+            crate::vault_ui::VaultSyncStatus::Syncing
+        );
         h_flex()
             .h(px(46.))
             .px_3()
@@ -455,6 +472,60 @@ impl MainView {
                     })),
             )
             .child(
+                Button::new("tool-vault-import")
+                    .outline()
+                    .icon(gpui_kit::assets::IconName::ArrowDownToLine)
+                    .label(self.tool_text("vault_import"))
+                    .disabled(self.tools.busy)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_vault_transfer(
+                            crate::vault_ui::VaultTransferMode::Import,
+                            window,
+                            cx,
+                        );
+                    })),
+            )
+            .child(
+                Button::new("tool-vault-export")
+                    .outline()
+                    .icon(IconName::ArrowUp)
+                    .label(self.tool_text("vault_export"))
+                    .disabled(self.tools.busy)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_vault_transfer(
+                            crate::vault_ui::VaultTransferMode::Export,
+                            window,
+                            cx,
+                        );
+                    })),
+            )
+            .when(self.settings.password_sync.enabled, |bar| {
+                bar.child(
+                    Button::new("tool-vault-sync-now")
+                        .outline()
+                        .icon(IconName::Replace)
+                        .label(self.tool_text(if syncing {
+                            "vault_syncing"
+                        } else {
+                            "vault_sync_now"
+                        }))
+                        .disabled(self.tools.busy || syncing)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.sync_password_vault(false, cx);
+                        })),
+                )
+            })
+            .child(
+                Button::new("tool-vault-sync-settings")
+                    .outline()
+                    .icon(IconName::Globe)
+                    .label(self.tool_text("vault_sync_settings"))
+                    .disabled(self.tools.busy)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_password_sync_settings(window, cx);
+                    })),
+            )
+            .child(
                 Button::new("tool-refresh")
                     .outline()
                     .label(self.tool_text("refresh"))
@@ -468,6 +539,24 @@ impl MainView {
         let p = palette(cx);
         let count = self.tools.labels.len();
         let entity = cx.entity();
+        let sync_banner = if self.settings.password_sync.enabled {
+            match &self.vault_sync_status {
+                crate::vault_ui::VaultSyncStatus::Syncing => {
+                    Some((p.accent, self.tool_text("vault_syncing").to_string()))
+                }
+                crate::vault_ui::VaultSyncStatus::Synced(ts) => Some((
+                    p.fg2,
+                    self.tool_text("vault_sync_status_synced")
+                        .replace("{time}", &crate::local_time(*ts)),
+                )),
+                crate::vault_ui::VaultSyncStatus::Failed(err) => Some((p.danger, err.clone())),
+                crate::vault_ui::VaultSyncStatus::Idle => {
+                    Some((p.fg2, self.tool_text("vault_sync_status_ready").to_string()))
+                }
+            }
+        } else {
+            None
+        };
         v_flex()
             .flex_1()
             .min_w_0()
@@ -477,8 +566,11 @@ impl MainView {
             .child(
                 div()
                     .text_color(p.fg2)
-                    .child(self.tool_text("password_hint")),
+                    .child(self.tool_text("password_fingerprint_hint")),
             )
+            .when_some(sync_banner, |d, (color, text)| {
+                d.child(div().text_size(px(12.)).text_color(color).child(text))
+            })
             .when(!self.vault.is_persistent(), |d| {
                 d.child(
                     div()
@@ -516,9 +608,19 @@ impl MainView {
         };
         let target = name.clone();
         let remove = name.clone();
+        let fps = self.vault_meta.fingerprints_for_label(&name);
+        let fp_badge = fps.first().and_then(|fp| {
+            let short = rz_app::passwords::short_fingerprint(fp)?;
+            if fps.len() > 1 {
+                Some(format!("#{short} +{}", fps.len() - 1))
+            } else {
+                Some(format!("#{short}"))
+            }
+        });
         h_flex()
             .w_full()
             .h(px(38.))
+            .items_center()
             .gap_2()
             .border_b_1()
             .border_color(p.line)
@@ -531,6 +633,20 @@ impl MainView {
                     .font_family(cx.theme().mono_font_family.clone())
                     .child(name),
             )
+            .when_some(fp_badge, |row, badge| {
+                row.child(
+                    div()
+                        .flex_none()
+                        .px_2()
+                        .py(px(2.))
+                        .rounded_full()
+                        .bg(p.accent_soft)
+                        .text_size(px(11.))
+                        .font_family(cx.theme().mono_font_family.clone())
+                        .text_color(p.accent)
+                        .child(badge),
+                )
+            })
             .child(
                 Button::new(("tool-open", ix))
                     .outline()
@@ -812,12 +928,24 @@ impl MainView {
 
     pub fn compare_card(&self, id: TaskId, cx: &mut Context<Self>) -> AnyElement {
         let p = palette(cx);
+        let mono = cx.theme().mono_font_family.clone();
         let report = self
             .task_view
             .iter()
             .find(|task| task.id == id)
             .and_then(|task| task.summary.as_ref())
             .and_then(|summary| summary.comparison.as_ref());
+        let has_pair = self.compare_pairs.contains_key(&id);
+        let has_extractable = has_pair
+            && report.is_some_and(|report| {
+                report.differences.iter().any(|d| {
+                    matches!(
+                        d.kind,
+                        rz_app::compare::DifferenceKind::Added
+                            | rz_app::compare::DifferenceKind::Changed
+                    )
+                })
+            });
         let lead = report.map(|report| {
             self.tool_text("compare_pair")
                 .replace("{left}", &report.left_name)
@@ -825,92 +953,237 @@ impl MainView {
                 .replace("{right}", &report.right_name)
                 .replace("{right_format}", &report.right_format.to_uppercase())
         });
-        let body = v_flex().gap_2().when_some(report, |body, report| {
-            let counts = self
-                .tool_text("compare_summary")
-                .replace("{added}", &report.counts.added.to_string())
-                .replace("{removed}", &report.counts.removed.to_string())
-                .replace("{changed}", &report.counts.changed.to_string())
-                .replace("{type_changed}", &report.counts.type_changed.to_string())
-                .replace("{not_compared}", &report.counts.not_compared.to_string());
-            body.child(div().text_size(px(12.)).text_color(p.fg2).child(counts))
-                .when(report.differences.is_empty(), |body| {
-                    body.child(
-                        div()
-                            .py_3()
-                            .text_color(p.fg2)
-                            .child(self.tool_text("compare_no_differences")),
-                    )
-                })
-                .children(report.differences.iter().take(500).map(|difference| {
-                    let (label, ink, tint) = match difference.kind {
-                        rz_app::compare::DifferenceKind::Added => {
-                            ("compare_added", p.accent, p.accent_soft)
-                        }
-                        rz_app::compare::DifferenceKind::Removed => {
-                            ("compare_removed", p.danger, p.danger.opacity(0.12))
-                        }
-                        rz_app::compare::DifferenceKind::Changed => {
-                            ("compare_changed", p.warn, p.warn.opacity(0.12))
-                        }
-                        rz_app::compare::DifferenceKind::TypeChanged => {
-                            ("compare_type_changed", p.fg2, p.hover)
-                        }
-                        rz_app::compare::DifferenceKind::NotCompared => {
-                            ("compare_not_compared", p.fg3, p.panel)
-                        }
-                    };
-                    h_flex()
-                        .gap_2()
-                        .items_center()
-                        .h(px(28.))
-                        .px_1()
-                        .rounded(px(6.))
+        let diff_panel = match self.compare_diff_state.as_ref() {
+            Some(crate::dialogs_ext::CompareDiffState::Loading { task_id, path })
+                if *task_id == id =>
+            {
+                Some(
+                    v_flex()
+                        .gap_1()
+                        .p_2()
+                        .rounded(px(8.))
+                        .bg(p.panel)
+                        .border_1()
+                        .border_color(p.line)
                         .child(
                             div()
-                                .flex_none()
-                                .rounded(px(5.))
-                                .px_1p5()
-                                .py(px(2.))
-                                .text_size(px(10.))
-                                .text_color(ink)
-                                .bg(tint)
-                                .child(self.tool_text(label)),
-                        )
-                        .child(
-                            div()
-                                .min_w_0()
-                                .flex_1()
-                                .overflow_hidden()
-                                .text_ellipsis()
-                                .font_family(cx.theme().mono_font_family.clone())
                                 .text_size(px(11.))
+                                .font_family(mono.clone())
                                 .text_color(p.fg2)
-                                .child(difference.path.clone()),
+                                .child(path.clone()),
                         )
-                }))
-                .when(report.differences.len() > 500, |body| {
-                    body.child(
-                        div().text_size(px(11.)).text_color(p.fg3).child(
-                            self.tool_text("compare_more")
-                                .replace("{count}", &(report.differences.len() - 500).to_string()),
-                        ),
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(p.fg3)
+                                .child(self.tool_text("compare_diff_loading")),
+                        )
+                        .into_any_element(),
+                )
+            }
+            Some(crate::dialogs_ext::CompareDiffState::Unavailable { task_id, path })
+                if *task_id == id =>
+            {
+                Some(
+                    v_flex()
+                        .gap_1()
+                        .p_2()
+                        .rounded(px(8.))
+                        .bg(p.panel)
+                        .border_1()
+                        .border_color(p.line)
+                        .child(
+                            div()
+                                .text_size(px(11.))
+                                .font_family(mono.clone())
+                                .text_color(p.fg2)
+                                .child(path.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(p.fg3)
+                                .child(self.tool_text("compare_diff_unavailable")),
+                        )
+                        .into_any_element(),
+                )
+            }
+            Some(crate::dialogs_ext::CompareDiffState::Ready {
+                task_id,
+                path,
+                lines,
+            }) if *task_id == id => Some(
+                v_flex()
+                    .gap_1()
+                    .p_2()
+                    .rounded(px(8.))
+                    .bg(p.panel)
+                    .border_1()
+                    .border_color(p.line)
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .font_family(mono.clone())
+                            .text_color(p.fg2)
+                            .child(path.clone()),
                     )
+                    .child(
+                        v_flex()
+                            .id("compare-diff-lines")
+                            .max_h(px(220.))
+                            .overflow_y_scroll()
+                            .font_family(mono.clone())
+                            .text_size(px(11.))
+                            .line_height(px(16.))
+                            .children(lines.iter().take(400).map(|line| {
+                                let (prefix, ink, bg) = match line.kind {
+                                    rz_app::compare::DiffLineKind::Added => {
+                                        ("+", p.accent, Some(p.accent_soft))
+                                    }
+                                    rz_app::compare::DiffLineKind::Removed => {
+                                        ("-", p.danger, Some(p.danger.opacity(0.12)))
+                                    }
+                                    rz_app::compare::DiffLineKind::Context => (" ", p.fg2, None),
+                                };
+                                div()
+                                    .px_1()
+                                    .text_color(ink)
+                                    .when_some(bg, |d, tint| d.bg(tint))
+                                    .child(format!("{prefix} {}", line.text))
+                            })),
+                    )
+                    .into_any_element(),
+            ),
+            _ => None,
+        };
+        let body =
+            v_flex()
+                .gap_2()
+                .when_some(report, |body, report| {
+                    let counts = self
+                        .tool_text("compare_summary")
+                        .replace("{added}", &report.counts.added.to_string())
+                        .replace("{removed}", &report.counts.removed.to_string())
+                        .replace("{changed}", &report.counts.changed.to_string())
+                        .replace("{type_changed}", &report.counts.type_changed.to_string())
+                        .replace("{not_compared}", &report.counts.not_compared.to_string());
+                    body.child(div().text_size(px(12.)).text_color(p.fg2).child(counts))
+                        .when(report.differences.is_empty(), |body| {
+                            body.child(
+                                div()
+                                    .py_3()
+                                    .text_color(p.fg2)
+                                    .child(self.tool_text("compare_no_differences")),
+                            )
+                        })
+                        .children(report.differences.iter().take(500).enumerate().map(
+                            |(ix, difference)| {
+                                let (label, ink, tint) = match difference.kind {
+                                    rz_app::compare::DifferenceKind::Added => {
+                                        ("compare_added", p.accent, p.accent_soft)
+                                    }
+                                    rz_app::compare::DifferenceKind::Removed => {
+                                        ("compare_removed", p.danger, p.danger.opacity(0.12))
+                                    }
+                                    rz_app::compare::DifferenceKind::Changed => {
+                                        ("compare_changed", p.warn, p.warn.opacity(0.12))
+                                    }
+                                    rz_app::compare::DifferenceKind::TypeChanged => {
+                                        ("compare_type_changed", p.fg2, p.hover)
+                                    }
+                                    rz_app::compare::DifferenceKind::NotCompared => {
+                                        ("compare_not_compared", p.fg3, p.panel)
+                                    }
+                                };
+                                let can_diff = has_pair
+                                    && difference.kind == rz_app::compare::DifferenceKind::Changed
+                                    && rz_app::preview::is_text_format(&difference.path)
+                                    && difference.left_size.unwrap_or(0)
+                                        <= rz_app::preview::MAX_TEXT_BYTES
+                                    && difference.right_size.unwrap_or(0)
+                                        <= rz_app::preview::MAX_TEXT_BYTES;
+                                let diff_path = difference.path.clone();
+                                h_flex()
+                                    .gap_2()
+                                    .items_center()
+                                    .h(px(28.))
+                                    .px_1()
+                                    .rounded(px(6.))
+                                    .child(
+                                        div()
+                                            .flex_none()
+                                            .rounded(px(5.))
+                                            .px_1p5()
+                                            .py(px(2.))
+                                            .text_size(px(10.))
+                                            .text_color(ink)
+                                            .bg(tint)
+                                            .child(self.tool_text(label)),
+                                    )
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .flex_1()
+                                            .overflow_hidden()
+                                            .text_ellipsis()
+                                            .font_family(mono.clone())
+                                            .text_size(px(11.))
+                                            .text_color(p.fg2)
+                                            .child(difference.path.clone()),
+                                    )
+                                    .when(can_diff, |row| {
+                                        row.child(
+                                            Button::new(("compare-diff", ix))
+                                                .ghost()
+                                                .xsmall()
+                                                .label(self.tool_text("compare_text_diff"))
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.load_compare_text_diff(
+                                                        id,
+                                                        diff_path.clone(),
+                                                        cx,
+                                                    );
+                                                })),
+                                        )
+                                    })
+                            },
+                        ))
+                        .when(report.differences.len() > 500, |body| {
+                            body.child(div().text_size(px(11.)).text_color(p.fg3).child(
+                                self.tool_text("compare_more").replace(
+                                    "{count}",
+                                    &(report.differences.len() - 500).to_string(),
+                                ),
+                            ))
+                        })
                 })
-        });
+                .when_some(diff_panel, |body, panel| body.child(panel));
+        let mut buttons = Vec::new();
+        if has_extractable {
+            buttons.push(
+                Button::new("compare-extract-diffs")
+                    .outline()
+                    .label(self.tool_text("compare_extract_diffs"))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.extract_compare_diffs(id, window, cx);
+                    }))
+                    .into_any_element(),
+            );
+        }
+        buttons.push(
+            Button::new("compare-report-close")
+                .primary()
+                .label(self.tool_text("close"))
+                .on_click(cx.listener(|this, _, _, cx| this.close_overlay(cx)))
+                .into_any_element(),
+        );
         Dialog {
             tone: Tone::Neutral,
             icon: Icon::new(gpui_kit::assets::IconName::ArrowLeftRight),
             title: self.tool_text("compare_report").into(),
             lead,
             body: Some(body.into_any_element()),
-            buttons: vec![
-                Button::new("compare-report-close")
-                    .primary()
-                    .label(self.tool_text("close"))
-                    .on_click(cx.listener(|this, _, _, cx| this.close_overlay(cx)))
-                    .into_any_element(),
-            ],
+            buttons,
         }
         .render(&p)
     }

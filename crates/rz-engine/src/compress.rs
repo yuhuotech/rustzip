@@ -1,10 +1,13 @@
 use crate::progress::Tracker;
+use crate::safe_path::safe_symlink_target;
 use rz_core::{
-    ArchiveWriter, CancelToken, CreateOptions, Error, FileSource, NewEntry, Progress, ProgressSink,
-    Result,
+    clean_path, is_within, pattern_matches_exclude, pattern_matches_include, ArchiveWriter,
+    CancelToken, CreateOptions, Error, FileSource, NewEntry, Progress, ProgressSink, Result,
+    SymlinkPolicy,
 };
 use rz_formats::OutputFormat;
-use rz_platform::{mode_of, mtime_of, same_file};
+use rz_platform::{file_identity, mode_of, mtime_of, same_file};
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -13,15 +16,38 @@ use std::path::{Path, PathBuf};
 pub struct CompressReport {
     pub files: u64,
     pub dirs: u64,
+    pub symlinks: u64,
     /// Symlinks and other non-regular files that were left out.
     pub skipped: u64,
     pub bytes: u64,
 }
 
+enum ItemKind {
+    Dir,
+    File,
+    Symlink(String),
+}
+
 struct Item {
     abs: PathBuf,
     meta: NewEntry,
-    is_dir: bool,
+    kind: ItemKind,
+}
+
+#[derive(Default)]
+struct WalkState {
+    visited_ids: HashSet<(u64, u64)>,
+    visited_paths: HashSet<PathBuf>,
+}
+
+impl WalkState {
+    fn enter_dir(&mut self, path: &Path, meta: &fs::Metadata) -> bool {
+        if let Some(id) = file_identity(meta) {
+            return self.visited_ids.insert(id);
+        }
+        let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        self.visited_paths.insert(canonical)
+    }
 }
 
 /// Compresses `sources` into `output`.
@@ -212,15 +238,31 @@ fn compress_with_io(
     }
     let mut report = CompressReport::default();
     let mut items = Vec::new();
+    let mut walk_state = WalkState::default();
     for src in sources {
         let name = src
             .file_name()
             .and_then(|n| n.to_str())
             .ok_or_else(|| Error::UnsafePath(src.display().to_string()))?
             .to_string();
-        walk(src, &name, output, &mut items, &mut report, cancel)?;
+        walk(
+            src,
+            &name,
+            output,
+            format,
+            opts,
+            &mut walk_state,
+            &mut items,
+            &mut report,
+            cancel,
+        )?;
     }
 
+    if !opts.include_patterns.is_empty() {
+        apply_include_filter(&mut items, &opts.include_patterns, &mut report);
+    }
+
+    let must_verify = opts.verify_after_create || opts.delete_sources_after_verify;
     let parent = output
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -231,13 +273,15 @@ fn compress_with_io(
         .tempfile_in(parent)?;
     let source_bytes: u64 = items.iter().map(|item| item.meta.size).sum();
     let source_files = items.len() as u64;
-    let mut compressed_progress = PhaseProgress::new(
-        progress,
-        0,
-        if opts.volume_size.is_some() { 3 } else { 1 },
-        source_bytes,
-        source_files,
-    );
+    let phases = if opts.volume_size.is_some() {
+        3
+    } else if must_verify {
+        2
+    } else {
+        1
+    };
+    let mut compressed_progress =
+        PhaseProgress::new(progress, 0, phases, source_bytes, source_files);
     let result = write_all(
         &items,
         tmp.path(),
@@ -267,13 +311,32 @@ fn compress_with_io(
                     },
                     &mut compressed_progress,
                 )? {
+                    if opts.delete_sources_after_verify {
+                        cancel.check()?;
+                        delete_archived_sources(&items, output)?;
+                    }
                     return Ok(report);
                 }
             }
+            if must_verify {
+                compressed_progress.phase = phases - 1;
+                verify_single_archive(
+                    tmp.path(),
+                    format,
+                    opts.password.as_deref(),
+                    cancel,
+                    &mut compressed_progress,
+                    &report,
+                )?;
+            }
+            cancel.check()?;
             match tmp.persist_noclobber(output) {
                 Ok(_) => {
-                    if opts.volume_size.is_some() {
+                    if phases > 1 {
                         compressed_progress.complete();
+                    }
+                    if opts.delete_sources_after_verify {
+                        delete_archived_sources(&items, output)?;
                     }
                     Ok(report)
                 }
@@ -292,6 +355,45 @@ fn temp_prefix(output: &Path) -> String {
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
     format!(".{name}.rz-")
+}
+
+/// Splits an already-created temporary ZIP or 7z archive into verified volumes and
+/// publishes them without overwriting existing files. Returns `Ok(true)` if the archive
+/// was split into multiple volumes, or `Ok(false)` if it fit inside a single volume.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn split_archive_file(
+    source: &Path,
+    output: &Path,
+    format: OutputFormat,
+    volume_size: u64,
+    password: Option<&str>,
+    files: u64,
+    dirs: u64,
+    symlinks: u64,
+    bytes: u64,
+    cancel: &CancelToken,
+    progress: &mut dyn ProgressSink,
+) -> Result<bool> {
+    let report = CompressReport {
+        files,
+        dirs,
+        symlinks,
+        skipped: 0,
+        bytes,
+    };
+    let mut phased = PhaseProgress::new(progress, 0, 2, bytes, files + dirs + symlinks);
+    split_and_publish(
+        SplitRequest {
+            source,
+            output,
+            format,
+            volume_size,
+            password,
+            cancel,
+            report: &report,
+        },
+        &mut phased,
+    )
 }
 
 fn split_and_publish(request: SplitRequest<'_>, progress: &mut PhaseProgress<'_>) -> Result<bool> {
@@ -501,7 +603,11 @@ fn verify_volume_set(
         .iter()
         .filter(|entry| entry.kind == rz_core::EntryKind::Dir)
         .count() as u64;
-    if files != report.files || dirs != report.dirs {
+    let symlinks = entries
+        .iter()
+        .filter(|entry| entry.kind == rz_core::EntryKind::Symlink)
+        .count() as u64;
+    if files != report.files || dirs != report.dirs || symlinks != report.symlinks {
         return Err(Error::Corrupt(
             "split archive entry count did not match its source".into(),
         ));
@@ -521,7 +627,7 @@ fn verify_volume_set(
                 bytes_done = bytes_done.saturating_add(n as u64);
                 progress.update(Progress {
                     files_done,
-                    files_total: report.files + report.dirs,
+                    files_total: report.files + report.dirs + report.symlinks,
                     bytes_done,
                     bytes_total: report.bytes,
                 });
@@ -540,6 +646,162 @@ fn verify_volume_set(
     Ok(())
 }
 
+fn verify_single_archive(
+    path: &Path,
+    format: OutputFormat,
+    password: Option<&str>,
+    cancel: &CancelToken,
+    progress: &mut dyn ProgressSink,
+    report: &CompressReport,
+) -> Result<()> {
+    cancel.check()?;
+    // A 0-entry plain tar has only zero terminator blocks and no ustar header.
+    if format == OutputFormat::Tar(rz_formats::Compression::None)
+        && report.files == 0
+        && report.dirs == 0
+        && report.symlinks == 0
+    {
+        if fs::metadata(path)?.len() < 1024 {
+            return Err(Error::Corrupt(
+                "created empty tar archive is truncated".into(),
+            ));
+        }
+        return Ok(());
+    }
+    let mut reader = rz_formats::open(path)?;
+    reader.set_read_control(cancel.clone(), report.bytes.max(1));
+    if let Some(password) = password.filter(|p| !p.is_empty()) {
+        reader.set_password(password)?;
+    }
+    let entries = reader.entries()?;
+    let files = entries
+        .iter()
+        .filter(|entry| entry.kind == rz_core::EntryKind::File)
+        .count() as u64;
+    let dirs = entries
+        .iter()
+        .filter(|entry| entry.kind == rz_core::EntryKind::Dir)
+        .count() as u64;
+    let symlinks = entries
+        .iter()
+        .filter(|entry| entry.kind == rz_core::EntryKind::Symlink)
+        .count() as u64;
+    let counts_ok = match format {
+        OutputFormat::Single(_) => files == report.files,
+        _ => files == report.files && dirs == report.dirs && symlinks == report.symlinks,
+    };
+    if !counts_ok {
+        return Err(Error::Corrupt(
+            "verified archive entry count did not match its source".into(),
+        ));
+    }
+    let mut buffer = vec![0u8; 256 * 1024];
+    let mut bytes_done = 0u64;
+    let mut files_done = 0u64;
+    let files_total = report.files + report.dirs + report.symlinks;
+    reader.for_each(&mut |entry, data| {
+        cancel.check()?;
+        if entry.kind == rz_core::EntryKind::File {
+            loop {
+                cancel.check()?;
+                let n = data.read(&mut buffer).map_err(|err| {
+                    if cancel.is_cancelled() {
+                        Error::Cancelled
+                    } else {
+                        Error::Corrupt(format!("{}: {err}", entry.path))
+                    }
+                })?;
+                if n == 0 {
+                    break;
+                }
+                bytes_done = bytes_done.saturating_add(n as u64);
+                progress.update(Progress {
+                    files_done,
+                    files_total,
+                    bytes_done,
+                    bytes_total: report.bytes,
+                });
+            }
+        }
+        files_done += 1;
+        Ok(())
+    })?;
+    if bytes_done != report.bytes {
+        return Err(Error::Corrupt(
+            "verified archive byte count did not match its source".into(),
+        ));
+    }
+    reader.verify_integrity(cancel, progress, report.bytes.max(1))?;
+    Ok(())
+}
+
+/// Removes only sources that were actually packed into the verified archive.
+/// Directories are removed deepest-first with `remove_dir`, so any excluded or skipped
+/// file inside a directory is never silently destroyed.
+fn delete_archived_sources(items: &[Item], output: &Path) -> Result<()> {
+    for item in items {
+        if matches!(item.kind, ItemKind::File | ItemKind::Symlink(_))
+            && !same_file(&item.abs, output)
+        {
+            match fs::remove_file(&item.abs) {
+                Ok(()) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => return Err(Error::Io(err)),
+            }
+        }
+    }
+    for item in items.iter().rev() {
+        if matches!(item.kind, ItemKind::Dir) && !same_file(&item.abs, output) {
+            match fs::remove_dir(&item.abs) {
+                Ok(()) => {}
+                Err(err)
+                    if matches!(
+                        err.kind(),
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::DirectoryNotEmpty
+                    ) => {}
+                Err(err) => return Err(Error::Io(err)),
+            }
+        }
+    }
+    Ok(())
+}
+
+fn apply_include_filter(items: &mut Vec<Item>, include: &[String], report: &mut CompressReport) {
+    let mut kept_leaf_paths: Vec<String> = Vec::new();
+    let mut keep_flags = vec![false; items.len()];
+    for (index, item) in items.iter().enumerate() {
+        let clean = clean_path(&item.meta.name);
+        if matches!(item.kind, ItemKind::File | ItemKind::Symlink(_))
+            && include
+                .iter()
+                .any(|pat| pattern_matches_include(pat, &clean))
+        {
+            keep_flags[index] = true;
+            kept_leaf_paths.push(clean);
+        }
+    }
+    for (index, item) in items.iter().enumerate() {
+        if matches!(item.kind, ItemKind::Dir) {
+            let clean = clean_path(&item.meta.name);
+            let matched_self = include
+                .iter()
+                .any(|pat| pattern_matches_include(pat, &clean));
+            let has_descendant = kept_leaf_paths.iter().any(|leaf| is_within(leaf, &clean));
+            if matched_self || has_descendant {
+                keep_flags[index] = true;
+            }
+        }
+    }
+    let before = items.len();
+    let mut idx = 0usize;
+    items.retain(|_| {
+        let keep = keep_flags[idx];
+        idx += 1;
+        keep
+    });
+    report.skipped = report.skipped.saturating_add((before - items.len()) as u64);
+}
+
 /// Whether `path` is a temporary file belonging to a run compressing to `output`.
 fn is_our_temp(path: &Path, output: &Path) -> bool {
     path.parent() == output.parent()
@@ -548,20 +810,93 @@ fn is_our_temp(path: &Path, output: &Path) -> bool {
             .is_some_and(|n| n.to_string_lossy().starts_with(&temp_prefix(output)))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn walk(
     path: &Path,
     name: &str,
     output: &Path,
+    format: OutputFormat,
+    opts: &CreateOptions,
+    state: &mut WalkState,
     items: &mut Vec<Item>,
     report: &mut CompressReport,
     cancel: &CancelToken,
 ) -> Result<()> {
     cancel.check()?;
-    let meta = fs::symlink_metadata(path)?;
-    if meta.file_type().is_symlink() {
+    if !opts.exclude_patterns.is_empty()
+        && opts
+            .exclude_patterns
+            .iter()
+            .any(|pat| pattern_matches_exclude(pat, name))
+    {
         report.skipped += 1;
         return Ok(());
     }
+    let meta = fs::symlink_metadata(path)?;
+    if meta.file_type().is_symlink() {
+        match opts.symlink_policy {
+            SymlinkPolicy::Skip => {
+                report.skipped += 1;
+                return Ok(());
+            }
+            SymlinkPolicy::Preserve => {
+                if matches!(format, OutputFormat::Single(_)) {
+                    report.skipped += 1;
+                    return Ok(());
+                }
+                let Ok(raw_target) = fs::read_link(path) else {
+                    report.skipped += 1;
+                    return Ok(());
+                };
+                let Some(target_str) = raw_target.to_str() else {
+                    report.skipped += 1;
+                    return Ok(());
+                };
+                let Some((safe_target, _)) = safe_symlink_target(name, target_str) else {
+                    report.skipped += 1;
+                    return Ok(());
+                };
+                items.push(Item {
+                    abs: path.to_path_buf(),
+                    meta: NewEntry {
+                        name: name.to_string(),
+                        size: 0,
+                        unix_mode: Some(0o120777),
+                        modified: mtime_of(&meta),
+                    },
+                    kind: ItemKind::Symlink(safe_target),
+                });
+                return Ok(());
+            }
+            SymlinkPolicy::Follow => {
+                let Ok(followed) = fs::metadata(path) else {
+                    report.skipped += 1;
+                    return Ok(());
+                };
+                return walk_resolved(
+                    path, name, output, format, opts, &followed, state, items, report, cancel,
+                );
+            }
+        }
+    }
+    walk_resolved(
+        path, name, output, format, opts, &meta, state, items, report, cancel,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn walk_resolved(
+    path: &Path,
+    name: &str,
+    output: &Path,
+    format: OutputFormat,
+    opts: &CreateOptions,
+    meta: &fs::Metadata,
+    state: &mut WalkState,
+    items: &mut Vec<Item>,
+    report: &mut CompressReport,
+    cancel: &CancelToken,
+) -> Result<()> {
     // Never put the archive being written into itself.
     if meta.is_file() && (same_file(path, output) || is_our_temp(path, output)) {
         report.skipped += 1;
@@ -570,14 +905,18 @@ fn walk(
     let new = NewEntry {
         name: name.to_string(),
         size: if meta.is_file() { meta.len() } else { 0 },
-        unix_mode: mode_of(&meta),
-        modified: mtime_of(&meta),
+        unix_mode: mode_of(meta),
+        modified: mtime_of(meta),
     };
     if meta.is_dir() {
+        if !state.enter_dir(path, meta) {
+            report.skipped += 1;
+            return Ok(());
+        }
         items.push(Item {
             abs: path.to_path_buf(),
             meta: new,
-            is_dir: true,
+            kind: ItemKind::Dir,
         });
         let mut children: Vec<_> = fs::read_dir(path)?.collect::<std::io::Result<_>>()?;
         children.sort_by_key(|c| c.file_name());
@@ -587,6 +926,9 @@ fn walk(
                 &child.path(),
                 &format!("{name}/{child_name}"),
                 output,
+                format,
+                opts,
+                state,
                 items,
                 report,
                 cancel,
@@ -596,7 +938,7 @@ fn walk(
         items.push(Item {
             abs: path.to_path_buf(),
             meta: new,
-            is_dir: false,
+            kind: ItemKind::File,
         });
     } else {
         report.skipped += 1;
@@ -658,25 +1000,37 @@ fn write_all(items: &[Item], tmp: &Path, context: WriteContext<'_>) -> Result<()
     let mut writer = writer_factory.create(tmp, format, opts)?;
 
     // Directories first: extractors then create parents before their contents.
-    for item in items.iter().filter(|i| i.is_dir) {
+    for item in items.iter().filter(|i| matches!(i.kind, ItemKind::Dir)) {
         cancel.check()?;
         writer.add_dir(&item.meta)?;
         report.dirs += 1;
         tracker.file_done();
     }
 
+    for item in items {
+        if let ItemKind::Symlink(target) = &item.kind {
+            cancel.check()?;
+            writer.add_symlink(&item.meta, target)?;
+            report.symlinks += 1;
+            tracker.file_done();
+        }
+    }
+
     let tracker_ref = &tracker;
-    let mut files = items.iter().filter(|i| !i.is_dir).map(|item| {
-        let src: Box<dyn Read + Send + '_> = Box::new(SourceFile {
-            path: &item.abs,
-            file: None,
-            opener: source_opener,
-            done: false,
-            tracker: tracker_ref,
+    let mut files = items
+        .iter()
+        .filter(|i| matches!(i.kind, ItemKind::File))
+        .map(|item| {
+            let src: Box<dyn Read + Send + '_> = Box::new(SourceFile {
+                path: &item.abs,
+                file: None,
+                opener: source_opener,
+                done: false,
+                tracker: tracker_ref,
+            });
+            let pair: Result<FileSource<'_>> = Ok((item.meta.clone(), src));
+            pair
         });
-        let pair: Result<FileSource<'_>> = Ok((item.meta.clone(), src));
-        pair
-    });
     if let Err(e) = writer.add_files(&mut files) {
         // A cancelled read surfaces as an I/O error from the format backend.
         return Err(if cancel.is_cancelled() {
@@ -687,7 +1041,10 @@ fn write_all(items: &[Item], tmp: &Path, context: WriteContext<'_>) -> Result<()
     }
     cancel.check()?;
     writer.finish()?;
-    report.files = items.iter().filter(|i| !i.is_dir).count() as u64;
+    report.files = items
+        .iter()
+        .filter(|i| matches!(i.kind, ItemKind::File))
+        .count() as u64;
     report.bytes = bytes_total;
     tracker.finish();
     Ok(())

@@ -1,7 +1,7 @@
 //! Streaming conversion and conservative recovery, published only after verification.
 
 use crate::progress::Tracker;
-use crate::{safe_join, ExtractOptions};
+use crate::{safe_join, safe_symlink_target, ExtractOptions};
 use rz_core::{
     clean_path, CancelToken, CreateOptions, Entry, EntryKind, Error, NewEntry, ProgressSink, Result,
 };
@@ -93,6 +93,23 @@ fn transform_inner(
     if matches!(opts.format, OutputFormat::Single(_)) {
         return Err(Error::Unsupported("choose zip, 7z or a tar archive".into()));
     }
+    if let Some(size) = opts.create.volume_size {
+        if !matches!(opts.format, OutputFormat::Zip | OutputFormat::SevenZ) {
+            return Err(Error::Unsupported(
+                "volumes are supported for ZIP and 7z only".into(),
+            ));
+        }
+        if size < 64 * 1024 {
+            return Err(Error::Unsupported(
+                "volume size must be at least 64 KiB".into(),
+            ));
+        }
+        if matches!(opts.format, OutputFormat::Zip) && size > u64::from(u32::MAX) {
+            return Err(Error::Unsupported(
+                "ZIP volume size must be below 4 GiB".into(),
+            ));
+        }
+    }
     let parent = output
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -169,15 +186,24 @@ fn transform_inner(
         if entry_count > 1_000_000 || metadata_bytes > opts.create.memory_budget {
             return Err(Error::LimitExceeded("entry metadata memory budget".into()));
         }
+        let mut safe_link_target: Option<String> = None;
         let check = (|| {
             safe_join(Path::new("."), &entry.path)?;
             if name.split('/').count() > 128 {
                 return Err(Error::LimitExceeded("path depth".into()));
             }
             if entry.kind == EntryKind::Symlink {
-                return Err(Error::Unsupported(
-                    "symbolic links cannot be preserved".into(),
-                ));
+                if let Some((target, _)) = entry
+                    .link_target
+                    .as_deref()
+                    .and_then(|t| safe_symlink_target(&name, t))
+                {
+                    safe_link_target = Some(target);
+                } else {
+                    return Err(Error::Unsupported(
+                        "symbolic links cannot be preserved".into(),
+                    ));
+                }
             }
             if entry.kind == EntryKind::Dir && entry.size != 0 {
                 return Err(Error::Corrupt("directory entry contains file data".into()));
@@ -236,6 +262,14 @@ fn transform_inner(
         };
         if entry.kind == EntryKind::Dir {
             writer.add_dir(&meta)?;
+        } else if entry.kind == EntryKind::Symlink {
+            if let Some(target) = safe_link_target.as_deref() {
+                writer.add_symlink(&meta, target)?;
+            } else {
+                return Err(Error::Unsupported(
+                    "symbolic links cannot be preserved".into(),
+                ));
+            }
         } else {
             let mut controlled = Checked {
                 data,
@@ -348,26 +382,59 @@ fn transform_inner(
     }
     writer.finish()?;
     cancel.check()?;
+    let mut verified_files = 0u64;
+    let mut verified_dirs = 0u64;
+    let mut verified_symlinks = 0u64;
+    let mut verified_bytes = 0u64;
     let mut verified = rz_formats::open(temporary.path())?;
     if let Some(pw) = &opts.create.password {
         verified.set_password(pw)?;
     }
     verified.for_each(&mut |entry, data| {
-        let mut checked = Checked {
-            data,
-            remaining: entry.size,
-            tracker: &tracker,
-            cancel,
-        };
-        let n = std::io::copy(&mut checked, &mut std::io::sink())?;
-        if n != entry.size {
-            return Err(Error::Corrupt("output verification failed".into()));
+        match entry.kind {
+            EntryKind::File => {
+                let mut checked = Checked {
+                    data,
+                    remaining: entry.size,
+                    tracker: &tracker,
+                    cancel,
+                };
+                let n = std::io::copy(&mut checked, &mut std::io::sink())?;
+                if n != entry.size {
+                    return Err(Error::Corrupt("output verification failed".into()));
+                }
+                verified_files += 1;
+                verified_bytes = verified_bytes.saturating_add(n);
+            }
+            EntryKind::Dir => verified_dirs += 1,
+            EntryKind::Symlink => verified_symlinks += 1,
         }
         tracker.file_done();
         Ok(())
     })?;
     drop(verified);
     cancel.check()?;
+    if let Some(volume_size) = opts.create.volume_size {
+        if crate::compress::split_archive_file(
+            temporary.path(),
+            output,
+            opts.format,
+            volume_size,
+            opts.create.password.as_deref(),
+            verified_files,
+            verified_dirs,
+            verified_symlinks,
+            verified_bytes,
+            cancel,
+            &mut rz_core::NoProgress,
+        )? {
+            tracker.finish_with_totals(
+                report.borrow().files.saturating_mul(2),
+                report.borrow().bytes.saturating_mul(2),
+            );
+            return Ok(report.into_inner());
+        }
+    }
     temporary
         .persist_noclobber(output)
         .map_err(|e| Error::Io(e.error))?;

@@ -416,6 +416,9 @@ impl WimReader {
                             modified,
                             encrypted: false,
                             unix_mode: None,
+                            link_target: None,
+                            method: None,
+                            crc32: None,
                         },
                         resource,
                     });

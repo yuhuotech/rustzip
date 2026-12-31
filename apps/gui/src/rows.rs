@@ -3,7 +3,7 @@
 use crate::brand::palette;
 use crate::{
     BlankAdd, RowAddHere, RowCopyPath, RowDelete, RowExtractHere, RowExtractNamed, RowExtractTo,
-    RowOpen, RowRename, SelectAllRows,
+    RowHashEntry, RowMkdir, RowMove, RowOpen, RowRename, SelectAllRows,
 };
 use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::table::{Column, ColumnSort, TableDelegate, TableEvent, TableState};
@@ -11,7 +11,7 @@ use gpui_kit::component::{ActiveTheme, Icon, IconName, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rz_app::browse::{ArchiveTree, Badge, Row, RowKind, SortKey, badge, badge_label, format_size};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 pub const COL_NAME: usize = 0;
@@ -36,7 +36,8 @@ pub struct FileRows {
     language: String,
     /// The format the archive really is, to say why it cannot be changed.
     format: String,
-    external_drag_paths: HashMap<String, std::path::PathBuf>,
+    external_drag_entries: BTreeSet<String>,
+    external_drag_paths: Vec<(std::path::PathBuf, bool)>,
 }
 
 impl Default for FileRows {
@@ -57,7 +58,8 @@ impl Default for FileRows {
             stem: String::new(),
             language: "auto".into(),
             format: String::new(),
-            external_drag_paths: HashMap::new(),
+            external_drag_entries: BTreeSet::new(),
+            external_drag_paths: Vec::new(),
             columns: vec![
                 Column::new("name", "Name").width(px(340.)).sortable(),
                 size,
@@ -75,23 +77,35 @@ impl FileRows {
         self.cwd = cwd.to_string();
         self.filter = filter.to_string();
         self.marked.clear();
+        self.external_drag_entries.clear();
         self.external_drag_paths.clear();
         self.reload();
     }
 
-    pub fn set_external_drag_path(&mut self, entry: &str, path: std::path::PathBuf) {
-        self.external_drag_paths.clear();
-        self.external_drag_paths.insert(entry.to_string(), path);
+    pub fn set_external_drag_batch(
+        &mut self,
+        entries: Vec<String>,
+        paths: Vec<(std::path::PathBuf, bool)>,
+    ) {
+        self.external_drag_entries = entries.into_iter().collect();
+        self.external_drag_paths = paths;
     }
 
     pub fn clear_external_drag_paths(&mut self) {
+        self.external_drag_entries.clear();
         self.external_drag_paths.clear();
     }
 
     pub fn external_drag_path(&self, entry: &str) -> Option<&std::path::Path> {
-        self.external_drag_paths
-            .get(entry)
-            .map(std::path::PathBuf::as_path)
+        self.external_drag_entries
+            .contains(entry)
+            .then(|| self.external_drag_paths.first().map(|(p, _)| p.as_path()))
+            .flatten()
+    }
+
+    pub fn external_drag_paths(&self, entry: &str) -> Option<&[(std::path::PathBuf, bool)]> {
+        (self.external_drag_entries.contains(entry) && !self.external_drag_paths.is_empty())
+            .then_some(self.external_drag_paths.as_slice())
     }
 
     /// What the right-click menu needs to know about the archive.
@@ -296,12 +310,19 @@ impl TableDelegate for FileRows {
             } else {
                 menu.label(self.read_only_note())
             };
-            let mut menu = menu.menu_with_icon_and_disabled(
-                crate::text::tr(&self.language, "context_add_here"),
-                IconName::Plus,
-                Box::new(BlankAdd),
-                !self.editable,
-            );
+            let mut menu = menu
+                .menu_with_icon_and_disabled(
+                    crate::text::tr(&self.language, "context_add_here"),
+                    IconName::Plus,
+                    Box::new(BlankAdd),
+                    !self.editable,
+                )
+                .menu_with_icon_and_disabled(
+                    crate::text::tr(&self.language, "action_new_folder"),
+                    IconName::Folder,
+                    Box::new(RowMkdir),
+                    !self.editable,
+                );
             if !self.rows.is_empty() {
                 menu = menu.separator().menu_with_icon(
                     crate::text::tr(&self.language, "context_select_all"),
@@ -376,6 +397,13 @@ impl TableDelegate for FileRows {
                 IconName::Copy,
                 Box::new(RowCopyPath),
             );
+        if one.is_some_and(|r| r.kind == RowKind::File) {
+            menu = menu.menu_with_icon(
+                crate::text::tr(&self.language, "action_hash_entry"),
+                Icon::new(gpui_kit::assets::IconName::ShieldCheck),
+                Box::new(RowHashEntry),
+            );
+        }
         // Changing the archive needs a format that can be rewritten.
         menu = menu.separator();
         if one.is_some_and(|r| r.kind == RowKind::Dir) {
@@ -387,6 +415,18 @@ impl TableDelegate for FileRows {
             );
         }
         menu.menu_with_icon_and_disabled(
+            crate::text::tr(&self.language, "action_new_folder"),
+            IconName::Folder,
+            Box::new(RowMkdir),
+            !editable,
+        )
+        .menu_with_icon_and_disabled(
+            crate::text::tr(&self.language, "action_move_to"),
+            IconName::ArrowRight,
+            Box::new(RowMove),
+            !editable,
+        )
+        .menu_with_icon_and_disabled(
             crate::text::tr(&self.language, "action_rename"),
             IconName::Replace,
             Box::new(RowRename),
@@ -409,10 +449,11 @@ impl TableDelegate for FileRows {
         let p = palette(cx);
         let row = self.row(row_ix).cloned();
         let picked = row.as_ref().is_some_and(|r| self.marked.contains(&r.path));
-        let external_path = row.as_ref().and_then(|r| {
-            (r.kind == RowKind::File)
-                .then(|| self.external_drag_paths.get(&r.path).cloned())
-                .flatten()
+        let external_paths = row.as_ref().and_then(|r| {
+            (matches!(r.kind, RowKind::File | RowKind::Dir)
+                && self.external_drag_entries.contains(&r.path)
+                && !self.external_drag_paths.is_empty())
+            .then(|| self.external_drag_paths.clone())
         });
         let mut element = div()
             .id(("row", row_ix))
@@ -429,16 +470,16 @@ impl TableDelegate for FileRows {
                 }
                 cx.notify();
             }));
-        if let (Some(row), Some(drag_path)) =
-            (row.filter(|row| row.kind == RowKind::File), external_path)
-        {
+        if let (Some(row), Some(drag_paths)) = (
+            row.filter(|row| matches!(row.kind, RowKind::File | RowKind::Dir)),
+            external_paths,
+        ) {
             element = element
                 .on_drag(row.path, |_, _, _, cx| cx.new(|_| Empty))
                 .external_drag_payload(move |_: &String, _, _| {
-                    Some(ExternalDragPayload::Files(FileDragPaths::new([(
-                        drag_path.clone(),
-                        false,
-                    )])))
+                    Some(ExternalDragPayload::Files(FileDragPaths::new(
+                        drag_paths.clone(),
+                    )))
                 });
         }
         element
@@ -480,6 +521,9 @@ impl TableDelegate for FileRows {
                     encrypted: false,
                     items: 0,
                     entry: None,
+                    link_target: None,
+                    method: None,
+                    crc32: None,
                 };
                 h_flex()
                     .gap_2()

@@ -331,6 +331,10 @@ language_ar	阿拉伯语	Arabic
 language_pt	葡萄牙语	Portuguese
 language_ru	俄语	Russian
 settings_title	设置	Settings
+settings_section_general	通用	General
+settings_section_archive	压缩与解压	Archives
+settings_section_privacy	隐私与安全	Privacy and security
+settings_section_updates	更新	Updates
 settings_hint	改动会立即保存。	Changes are saved immediately.
 settings_done	完成	Done
 settings_appearance	外观	Appearance
@@ -392,3 +396,131 @@ compare_changed	内容变化	Content changed
 compare_type_changed	类型变化	Type changed
 compare_not_compared	符号链接目标未比较	Link target not compared
 compare_more	还有 {count} 项未显示（最多显示 500 项）	{count} more differences are not shown (500 item display limit)
+settings_default_format	默认压缩格式	Default archive format
+settings_default_level	默认压缩级别	Default compression level
+settings_threads	默认线程数	Default threads
+settings_threads_auto	自动	Auto
+settings_symlinks	符号链接策略	Symbolic links
+settings_symlinks_skip	跳过	Skip
+settings_symlinks_preserve	保留安全链接	Keep safe links
+settings_symlinks_follow	跟随打包	Follow targets
+settings_scan_duplicates	压缩前检查重复文件	Scan duplicates before compressing
+settings_scan_duplicates_hint	压缩前按内容哈希检测重复文件并给出提示。	Check for identical files by content hash before creating an archive.
+settings_bomb_limits	压缩炸弹安全上限	Compression bomb limits
+settings_max_ratio	最大压缩比	Max ratio
+settings_ratio_above	检查门槛	Check above
+settings_max_total	单次最大解压总量	Max unpacked size
+settings_current_version	当前版本：{version}	Current version: {version}
+update_check_now	立即检查更新	Check for updates now
+update_checking	正在检查更新…	Checking for updates…
+update_up_to_date	已是最新版本。	You already have the latest version.
+update_available_detail	发现新版本 {version}	Update {version} is available
+update_install_now	下载并安装	Download and install
+update_notes	更新日志	Release notes
+about_button	关于 RustZIP 与许可证…	About RustZIP & licenses…
+about_title	关于 RustZIP	About RustZIP
+about_subtitle	版本 {version} · 许可证：MIT OR Apache-2.0	Version {version} · License: MIT OR Apache-2.0
+about_components	核心开源组件：Rust、GPUI Kit、zip、sevenz-rust2、flate2、zstd、liblzma、bzip2、lz4_flex、hayro、symphonia、rodio、libarchive。RAR 只读解压通过可选 unRAR 特性提供，不包含 RAR 压缩。	Core open-source components: Rust, GPUI Kit, zip, sevenz-rust2, flate2, zstd, liblzma, bzip2, lz4_flex, hayro, symphonia, rodio, libarchive. Optional read-only RAR extraction uses unRAR and never creates RAR archives.
+compress_output_dir	保存位置	Save to
+compress_change_dir	更改…	Change…
+compress_sources_label	待压缩项目（{count}）	Items to compress ({count})
+compress_add_files	添加文件…	Add files…
+compress_add_folder	添加文件夹…	Add folder…
+compress_advanced	高级选项	Advanced options
+compress_method	压缩算法	Compression method
+compress_method_auto	自动	Auto
+compress_encrypt_headers	加密文件名（7z）	Encrypt file names (7z)
+compress_exclude_label	排除规则（逗号分隔，如 .DS_Store, .git, node_modules/**）	Exclude patterns (comma-separated, e.g. .DS_Store, .git, node_modules/**)
+compress_comment_label	归档注释（ZIP）	Archive comment (ZIP)
+compress_skip_duplicates	本次跳过重复文件检查	Skip duplicate scan for this archive
+compress_delete_sources	完成后校验并移入回收站	Verify archive and move sources to Trash
+compress_delete_sources_warn	仅在归档完整写入并读取校验通过后，才会将源文件移入回收站。	Sources are moved to Trash only after the archive is written and verified end-to-end.
+compress_estimate	源数据 {size}（{files} 个文件）· 预计输出约 {est}	Source {size} ({files} files) · estimated output ~{est}
+compress_delete_confirm_title	确认压缩后移入回收站？	Move sources to Trash after verifying?
+compress_delete_confirm_lead	压缩并校验完成后，所选 {count} 个源项目将被移入回收站。	After the archive is verified, {count} selected source items will be moved to Trash.
+compress_trashed_sources	校验通过，已将源文件移入回收站。	Archive verified; source items moved to Trash.
+toolbar_tree	目录树	Folder tree
+toolbar_more	更多	More
+action_new_folder	新建文件夹…	New folder…
+action_move_to	移动到文件夹…	Move to folder…
+action_archive_comment	编辑归档注释…	Archive comment…
+action_change_password	修改 / 移除密码…	Change / remove password…
+action_hash_entry	计算条目校验和…	Calculate entry checksum…
+action_extract_each	分别解压到各自文件夹（{count}）	Extract each to its own folder ({count})
+tree_root	根目录	Root
+detail_method	压缩算法	Method
+detail_crc32	CRC32	CRC32
+detail_link_target	链接目标	Link target
+detail_solid	固实压缩	Solid archive
+detail_comment	注释	Comment
+dialog_mkdir_title	包内新建文件夹	New folder in archive
+dialog_mkdir_hint	输入文件夹名称或相对路径（如 docs/2026）。	Enter a folder name or relative path (for example, docs/2026).
+dialog_move_title	移动条目到文件夹	Move entries to folder
+dialog_move_hint	输入目标文件夹路径（留空表示移动到根目录），或点击下方已有目录。	Enter a destination folder path (empty for archive root), or pick an existing folder below.
+dialog_comment_title	ZIP 归档注释	ZIP archive comment
+dialog_comment_hint	保存后将更新归档注释；留空可清除注释。	Saving updates the archive comment; leave empty to clear it.
+dialog_change_pw_title	修改或移除密码	Change or remove password
+dialog_change_pw_hint	输入新密码将重新加密整个压缩包；留空则移除加密。	Enter a new password to re-encrypt the archive, or leave empty to remove encryption.
+hash_verify_title	条目校验和与比对	Entry checksum & verification
+hash_verify_placeholder	粘贴期望的 CRC32 / SHA-256 / BLAKE3 校验值进行比对…	Paste expected CRC32 / SHA-256 / BLAKE3 hex digest to verify…
+hash_verify_match	校验一致（匹配 {algo}）	Match ({algo})
+hash_verify_mismatch	校验不匹配	Does not match
+preview_expand	放大预览（空格）	Expand preview (Space)
+preview_page	第 {page} / {total} 页	Page {page} / {total}
+preview_prev_page	上一页	Previous
+preview_next_page	下一页	Next
+audio_pause	暂停	Pause
+audio_resume	继续	Resume
+compare_pick_file	选择其他压缩包文件…	Choose another archive file…
+compare_text_diff	查看文本差异	View diff
+compare_diff_loading	正在加载文本差异…	Loading text diff…
+compare_diff_unavailable	无法按文本比较该条目。	Cannot display a text diff for this entry.
+compare_extract_diffs	提取差异文件…	Extract differing files…
+compare_no_extractable	没有可从右侧压缩包提取的新增或变更文件。	No added or changed files are available to extract from the right archive.
+vault_export	导出密码库…	Export vault…
+vault_import	导入密码库…	Import vault…
+vault_export_title	导出加密密码库	Export encrypted vault
+vault_export_lead	所有密码和压缩包指纹将以端到端加密格式保存为 .rzvault 文件。	All passwords and archive fingerprints will be saved in an end-to-end encrypted .rzvault file.
+vault_import_title	导入加密密码库	Import encrypted vault
+vault_import_lead	输入备份口令以解密 .rzvault 文件，并与本机密码本智能合并。	Enter the vault passphrase to decrypt the .rzvault file and merge it with your local Password Book.
+vault_passphrase	加密口令	Vault passphrase
+vault_passphrase_confirm	确认加密口令	Confirm passphrase
+vault_passphrase_hint	请妥善记住此口令；遗忘后无法找回密文中的密码。	Keep this passphrase safe; forgotten passphrases cannot be recovered.
+vault_passphrase_required	请输入加密口令。	Enter a vault passphrase.
+vault_passphrase_mismatch	两次输入的加密口令不一致。	Passphrases do not match.
+vault_export_done	已加密导出 {count} 条密码记录。	Exported {count} encrypted password entries.
+vault_import_done	导入完成：新增 {added}，更新 {updated}，移除 {removed}。	Import complete: {added} added, {updated} updated, {removed} removed.
+vault_wrong_passphrase	加密口令不正确，或密文文件已损坏。	Incorrect vault passphrase or damaged vault file.
+vault_transfer_failed	密码库操作失败：{detail}	Vault operation failed: {detail}
+vault_sync_settings	云同步…	Cloud sync…
+vault_sync_now	立即同步	Sync now
+vault_syncing	正在同步…	Syncing…
+vault_sync_title	WebDAV 加密云同步	Encrypted WebDAV sync
+vault_sync_lead	密码本先在本地端到端加密后再上传到你自己的 WebDAV（如坚果云、Nextcloud 或自建服务），RustZIP 不提供也不经手云端账号。	Your Password Book is end-to-end encrypted locally before uploading to your own WebDAV storage (such as Jianguoyun, Nextcloud, or self-hosted servers). RustZIP never hosts accounts or sees your secrets.
+vault_sync_enable	启用 WebDAV 云同步	Enable WebDAV cloud sync
+vault_sync_enable_hint	使用你自己的 HTTPS WebDAV 空间在多台设备间同步加密密码本。	Sync your encrypted Password Book across devices using your own HTTPS WebDAV storage.
+vault_sync_auto	自动后台同步	Automatic background sync
+vault_sync_auto_hint	启动时与保存/修改密码后在后台自动拉取与合并。	Automatically pull and merge on startup and after password changes.
+vault_sync_url	WebDAV 地址（HTTPS）	WebDAV URL (HTTPS)
+vault_sync_url_placeholder	https://dav.jianguoyun.com/dav/	https://dav.jianguoyun.com/dav/
+vault_sync_username	用户名	Username
+vault_sync_password	WebDAV 密码 / 应用密码	WebDAV / app password
+vault_sync_remote_path	远端密文路径	Remote vault path
+vault_sync_passphrase	加密同步主口令	Sync encryption passphrase
+vault_sync_credentials_hint	WebDAV 密码与同步主口令仅保存在系统钥匙串中，绝不写入配置文件；所有设备须使用相同主口令。	Your WebDAV password and sync passphrase stay in the system keychain and are never written to settings files. Use the same passphrase on every device.
+vault_sync_test	测试连接	Test connection
+vault_sync_testing	正在测试…	Testing…
+vault_sync_test_ok	连接成功，可以正常同步。	Connection succeeded. Ready to sync.
+vault_sync_done	云同步完成：共 {total} 条（新增 {added}，更新 {updated}，移除 {removed}）。	Cloud sync finished: {total} entries ({added} added, {updated} updated, {removed} removed).
+vault_sync_status_synced	已开启 WebDAV 云同步 · 上次同步：{time}	WebDAV sync enabled · Last synced: {time}
+vault_sync_status_ready	已开启 WebDAV 云同步 · 尚未同步	WebDAV sync enabled · Not synced yet
+vault_sync_err_config	同步配置不完整或地址无效（必须使用 HTTPS 且不能在网址内嵌密码）。	Incomplete or invalid sync configuration (HTTPS is required and credentials must not be embedded in the URL).
+vault_sync_err_auth	WebDAV 鉴权失败，请检查用户名与专用应用密码。	WebDAV authentication failed. Check your username and app password.
+vault_sync_err_rate	WebDAV 服务器触发限流，请稍后再试。	WebDAV server rate limit reached. Try again later.
+vault_sync_err_passphrase	远端密文解密失败：同步主口令不匹配，请确认各设备主口令一致。	Failed to decrypt remote vault: sync passphrase does not match across devices.
+vault_sync_err_corrupt	远端密码库文件已损坏或格式不受支持。	Remote vault file is damaged or uses an unsupported format.
+vault_sync_err_limit	远端密码库超过 4 MiB 安全上限。	Remote vault exceeds the 4 MiB safety limit.
+vault_sync_err_conflict	远端密码库正在被其他设备更新，请点击“立即同步”重试。	Remote vault changed concurrently on another device. Click Sync now to retry.
+vault_sync_err_network	网络连接失败，请检查地址与网络状态。	Network connection failed. Check the server address and your connection.
+settings_password_sync	密码云同步与加密备份…	Password cloud sync & backup…
+password_fingerprint_hint	自动记录压缩包内容指纹与文件名；重命名或跨设备同步后也能自动匹配对应密码。	Automatically records archive content fingerprints and file names, matching passwords even after renaming or syncing across devices.

@@ -332,6 +332,10 @@ language_ar	Arabe
 language_pt	Portugais
 language_ru	Russe
 settings_title	Paramètres
+settings_section_general	Général
+settings_section_archive	Archives
+settings_section_privacy	Confidentialité et sécurité
+settings_section_updates	Mises à jour
 settings_hint	Les modifications sont enregistrées immédiatement.
 settings_done	Terminé
 settings_appearance	Apparence
@@ -393,3 +397,131 @@ compare_changed	Contenu modifié
 compare_type_changed	Type modifié
 compare_not_compared	Cible du lien non comparée
 compare_more	{count} autres différences ne sont pas affichées (500 éléments maximum)
+settings_default_format	Format d'archive par défaut
+settings_default_level	Niveau de compression par défaut
+settings_threads	Threads par défaut
+settings_threads_auto	Automatique
+settings_symlinks	Liens symboliques
+settings_symlinks_skip	Ignorer
+settings_symlinks_preserve	Conserver les liens sûrs
+settings_symlinks_follow	Suivre les cibles
+settings_scan_duplicates	Rechercher les doublons avant compression
+settings_scan_duplicates_hint	Détecte les fichiers identiques par empreinte avant de créer une archive.
+settings_bomb_limits	Limites anti-bombe de compression
+settings_max_ratio	Ratio maximal
+settings_ratio_above	Vérifier au-delà de
+settings_max_total	Taille décompressée maximale
+settings_current_version	Version actuelle : {version}
+update_check_now	Vérifier les mises à jour
+update_checking	Vérification des mises à jour…
+update_up_to_date	Vous disposez déjà de la dernière version.
+update_available_detail	Mise à jour {version} disponible
+update_install_now	Télécharger et installer
+update_notes	Notes de version
+about_button	À propos de RustZIP et licences…
+about_title	À propos de RustZIP
+about_subtitle	Version {version} · Licence : MIT OR Apache-2.0
+about_components	Composants open source principaux : Rust, GPUI Kit, zip, sevenz-rust2, flate2, zstd, liblzma, bzip2, lz4_flex, hayro, symphonia, rodio, libarchive. L'extraction RAR optionnelle en lecture seule utilise unRAR et ne crée jamais d'archives RAR.
+compress_output_dir	Enregistrer dans
+compress_change_dir	Changer…
+compress_sources_label	Éléments à compresser ({count})
+compress_add_files	Ajouter des fichiers…
+compress_add_folder	Ajouter un dossier…
+compress_advanced	Options avancées
+compress_method	Méthode de compression
+compress_method_auto	Automatique
+compress_encrypt_headers	Chiffrer les noms de fichiers (7z)
+compress_exclude_label	Motifs d'exclusion (séparés par des virgules, ex. .DS_Store, .git, node_modules/**)
+compress_comment_label	Commentaire d'archive (ZIP)
+compress_skip_duplicates	Ignorer la recherche de doublons cette fois
+compress_delete_sources	Vérifier l'archive et placer les sources dans la Corbeille
+compress_delete_sources_warn	Les sources ne sont déplacées vers la Corbeille qu'après écriture et vérification complète de l'archive.
+compress_estimate	Source {size} ({files} fichiers) · sortie estimée ~{est}
+compress_delete_confirm_title	Déplacer les sources vers la Corbeille après vérification ?
+compress_delete_confirm_lead	Une fois l'archive vérifiée, {count} éléments sources sélectionnés seront déplacés vers la Corbeille.
+compress_trashed_sources	Archive vérifiée ; sources déplacées vers la Corbeille.
+toolbar_tree	Arborescence
+toolbar_more	Plus
+action_new_folder	Nouveau dossier…
+action_move_to	Déplacer vers un dossier…
+action_archive_comment	Commentaire d'archive…
+action_change_password	Modifier / supprimer le mot de passe…
+action_hash_entry	Calculer l'empreinte…
+action_extract_each	Extraire chacun dans son dossier ({count})
+tree_root	Racine
+detail_method	Méthode
+detail_crc32	CRC32
+detail_link_target	Cible du lien
+detail_solid	Archive solide
+detail_comment	Commentaire
+dialog_mkdir_title	Nouveau dossier dans l'archive
+dialog_mkdir_hint	Saisissez un nom de dossier ou chemin relatif (par ex. docs/2026).
+dialog_move_title	Déplacer les entrées vers un dossier
+dialog_move_hint	Saisissez le dossier de destination (vide pour la racine) ou choisissez-en un ci-dessous.
+dialog_comment_title	Commentaire de l'archive ZIP
+dialog_comment_hint	L'enregistrement met à jour le commentaire ; laissez vide pour l'effacer.
+dialog_change_pw_title	Modifier ou supprimer le mot de passe
+dialog_change_pw_hint	Saisissez un nouveau mot de passe pour rechiffrer l'archive ou laissez vide pour retirer le chiffrement.
+hash_verify_title	Empreinte et vérification
+hash_verify_placeholder	Collez le condensé hexadécimal CRC32 / SHA-256 / BLAKE3 attendu…
+hash_verify_match	Correspond ({algo})
+hash_verify_mismatch	Ne correspond pas
+preview_expand	Agrandir l'aperçu (Espace)
+preview_page	Page {page} / {total}
+preview_prev_page	Précédente
+preview_next_page	Suivante
+audio_pause	Pause
+audio_resume	Reprendre
+compare_pick_file	Choisir un autre fichier d'archive…
+compare_text_diff	Voir le diff
+compare_diff_loading	Chargement du diff texte…
+compare_diff_unavailable	Impossible d'afficher un diff texte pour cette entrée.
+compare_extract_diffs	Extraire les fichiers différents…
+compare_no_extractable	Aucun fichier ajouté ou modifié à extraire depuis l'archive de droite.
+vault_export	Exporter le coffre…
+vault_import	Importer le coffre…
+vault_export_title	Exporter le coffre chiffré
+vault_export_lead	Tous les mots de passe et empreintes d’archives seront enregistrés dans un fichier .rzvault chiffré de bout en bout.
+vault_import_title	Importer un coffre chiffré
+vault_import_lead	Saisissez la phrase secrète pour déchiffrer le fichier .rzvault et le fusionner avec votre carnet local.
+vault_passphrase	Phrase secrète du coffre
+vault_passphrase_confirm	Confirmer la phrase secrète
+vault_passphrase_hint	Conservez cette phrase en lieu sûr ; en cas d’oubli, elle ne peut pas être récupérée.
+vault_passphrase_required	Saisissez une phrase secrète pour le coffre.
+vault_passphrase_mismatch	Les phrases secrètes ne correspondent pas.
+vault_export_done	{count} entrées chiffrées exportées.
+vault_import_done	Importation terminée : {added} ajoutées, {updated} mises à jour, {removed} supprimées.
+vault_wrong_passphrase	Phrase secrète incorrecte ou fichier de coffre endommagé.
+vault_transfer_failed	Échec de l’opération sur le coffre : {detail}
+vault_sync_settings	Synchronisation…
+vault_sync_now	Synchroniser
+vault_syncing	Synchronisation…
+vault_sync_title	Synchronisation WebDAV chiffrée
+vault_sync_lead	Votre carnet de mots de passe est chiffré localement de bout en bout avant d’être envoyé vers votre propre espace WebDAV (Jianguoyun, Nextcloud ou serveur personnel). RustZIP n’héberge aucun compte et ne voit jamais vos secrets.
+vault_sync_enable	Activer la synchronisation WebDAV
+vault_sync_enable_hint	Synchronisez votre carnet chiffré entre appareils via votre propre stockage WebDAV HTTPS.
+vault_sync_auto	Synchronisation automatique en arrière-plan
+vault_sync_auto_hint	Récupère et fusionne automatiquement au démarrage et après modification des mots de passe.
+vault_sync_url	URL WebDAV (HTTPS)
+vault_sync_url_placeholder	https://dav.jianguoyun.com/dav/
+vault_sync_username	Nom d’utilisateur
+vault_sync_password	Mot de passe WebDAV / d’application
+vault_sync_remote_path	Chemin distant du coffre
+vault_sync_passphrase	Phrase secrète de synchronisation
+vault_sync_credentials_hint	Votre mot de passe WebDAV et la phrase de synchronisation restent dans le trousseau du système et ne sont jamais écrits dans les paramètres. Utilisez la même phrase sur tous vos appareils.
+vault_sync_test	Tester la connexion
+vault_sync_testing	Test en cours…
+vault_sync_test_ok	Connexion réussie. Prêt à synchroniser.
+vault_sync_done	Synchronisation terminée : {total} entrées ({added} ajoutées, {updated} mises à jour, {removed} supprimées).
+vault_sync_status_synced	Synchronisation WebDAV activée · Dernière synchro : {time}
+vault_sync_status_ready	Synchronisation WebDAV activée · Pas encore synchronisé
+vault_sync_err_config	Configuration de synchronisation incomplète ou invalide (HTTPS requis et aucun identifiant dans l’URL).
+vault_sync_err_auth	Échec d’authentification WebDAV. Vérifiez le nom d’utilisateur et le mot de passe d’application.
+vault_sync_err_rate	Limite de requêtes WebDAV atteinte. Réessayez plus tard.
+vault_sync_err_passphrase	Impossible de déchiffrer le coffre distant : la phrase de synchronisation ne correspond pas entre les appareils.
+vault_sync_err_corrupt	Le fichier de coffre distant est endommagé ou dans un format non pris en charge.
+vault_sync_err_limit	Le coffre distant dépasse la limite de sécurité de 4 Mio.
+vault_sync_err_conflict	Le coffre distant a été modifié par un autre appareil. Cliquez sur Synchroniser pour réessayer.
+vault_sync_err_network	Échec de connexion réseau. Vérifiez l’adresse du serveur et votre connexion.
+settings_password_sync	Synchronisation et sauvegarde des mots de passe…
+password_fingerprint_hint	Enregistre automatiquement les empreintes de contenu et les noms d’archives afin de retrouver les mots de passe même après renommage ou synchronisation.

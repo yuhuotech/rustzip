@@ -5,7 +5,10 @@
 use crate::view::{MainView, Notice, PasswordTarget};
 use gpui_kit::base::async_util::unbounded;
 use gpui_kit::{Context, Window};
-use rz_app::passwords::{MAX_AUTO_PASSWORD_CANDIDATES, PasswordBook, find_password_with_cancel};
+use rz_app::passwords::{
+    MAX_AUTO_PASSWORD_CANDIDATES, PasswordBook, archive_fingerprint,
+    archive_fingerprint_with_cancel, find_password_with_cancel, remember_archive_password,
+};
 use rz_app::stats::{StatsState, report_if_due};
 use rz_app::update::{Fetcher, Update, Updater, current_platform};
 use rz_core::CancelToken;
@@ -21,6 +24,15 @@ pub enum UpdateState {
     Available(Update),
     Downloading(Update, u8),
     Installing(Update),
+}
+
+#[derive(Debug, Clone)]
+pub enum ManualUpdateCheck {
+    Idle,
+    Checking,
+    UpToDate,
+    Available(Update),
+    Failed(String),
 }
 
 enum UpdateDownloadEvent {
@@ -302,6 +314,9 @@ impl MainView {
             .detach();
         self.check_for_update(cx);
         self.report_install(cx);
+        if self.settings.password_sync.enabled && self.settings.password_sync.auto_sync {
+            self.sync_password_vault(true, cx);
+        }
     }
 
     fn check_for_update(&mut self, cx: &mut Context<Self>) {
@@ -324,6 +339,41 @@ impl MainView {
                     cx.notify();
                 });
             }
+        })
+        .detach();
+    }
+
+    /// Triggered explicitly from Settings -> Updates; reports up-to-date or error state.
+    pub fn check_for_update_now(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.manual_update_check, ManualUpdateCheck::Checking) {
+            return;
+        }
+        self.manual_update_check = ManualUpdateCheck::Checking;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let found = cx
+                .background_executor()
+                .spawn(async {
+                    let fetcher = HttpFetcher::new();
+                    Updater::new(&fetcher, UPDATE_MANIFEST_URL, UPDATE_PUBLIC_KEY)
+                        .check(env!("CARGO_PKG_VERSION"), &current_platform())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match found {
+                    Ok(Some(update)) => {
+                        this.update = Some(UpdateState::Available(update.clone()));
+                        this.manual_update_check = ManualUpdateCheck::Available(update);
+                    }
+                    Ok(None) => {
+                        this.manual_update_check = ManualUpdateCheck::UpToDate;
+                    }
+                    Err(error) => {
+                        this.manual_update_check = ManualUpdateCheck::Failed(error.to_string());
+                    }
+                }
+                cx.notify();
+            });
         })
         .detach();
     }
@@ -468,16 +518,41 @@ impl MainView {
     // ----- remembered passwords --------------------------------------------------------
 
     pub(crate) fn remember_password(&self, archive: &Path, secret: &str, cx: &mut Context<Self>) {
-        let (vault, label, secret) = (
+        let (vault, base_label, archive_path, secret, mut meta_snapshot) = (
             self.vault.clone(),
             password_label(archive),
-            secret.to_string(),
+            archive.to_path_buf(),
+            zeroize::Zeroizing::new(secret.to_string()),
+            self.vault_meta.clone(),
         );
-        cx.background_executor()
-            .spawn(async move {
-                let _ = vault.set(&label, &secret);
-            })
-            .detach();
+        let now = crate::vault_ui::now_unix_secs();
+        cx.spawn(async move |this, cx| {
+            let outcome = cx
+                .background_executor()
+                .spawn(async move {
+                    let fp = archive_fingerprint(&archive_path).ok();
+                    let saved_label = remember_archive_password(
+                        vault.as_ref(),
+                        &mut meta_snapshot,
+                        &base_label,
+                        fp.as_deref(),
+                        secret.as_str(),
+                        now,
+                    )
+                    .ok()?;
+                    Some((saved_label, fp))
+                })
+                .await;
+            if let Some((saved_label, fp)) = outcome {
+                let _ = this.update(cx, |this, cx| {
+                    this.vault_meta
+                        .record_upsert(&saved_label, fp.as_deref(), now);
+                    this.save_vault_meta(cx);
+                    this.schedule_auto_vault_sync(cx);
+                });
+            }
+        })
+        .detach();
     }
 
     pub(crate) fn open_with_saved_password(
@@ -487,7 +562,12 @@ impl MainView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (vault, label, lookup_path) = (self.vault.clone(), password_label(&path), path.clone());
+        let (vault, label, lookup_path, meta) = (
+            self.vault.clone(),
+            password_label(&path),
+            path.clone(),
+            self.vault_meta.clone(),
+        );
         let cancel = CancelToken::new();
         self.password_search_cancel = Some((request_id, cancel.clone()));
         cx.spawn_in(window, async move |this, cx| {
@@ -495,11 +575,21 @@ impl MainView {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let candidates = match PasswordBook::new(vault).try_candidates_with_cancel(
-                        Some(&label),
-                        MAX_AUTO_PASSWORD_CANDIDATES,
-                        &search,
-                    ) {
+                    let fp = match archive_fingerprint_with_cancel(&lookup_path, &search) {
+                        Ok(fp) => Some(fp),
+                        Err(rz_core::Error::Cancelled) => {
+                            return Err(PasswordSearchFailure::Archive(rz_core::Error::Cancelled));
+                        }
+                        Err(_) => None,
+                    };
+                    let candidates = match PasswordBook::new(vault)
+                        .try_candidates_for_archive_with_cancel(
+                            fp.as_deref(),
+                            Some(&label),
+                            &meta,
+                            MAX_AUTO_PASSWORD_CANDIDATES,
+                            &search,
+                        ) {
                         Ok(candidates) => candidates,
                         Err(rz_core::Error::Cancelled) => {
                             return Err(PasswordSearchFailure::Archive(rz_core::Error::Cancelled));
@@ -565,10 +655,11 @@ impl MainView {
         if !self.settings.remember_passwords || self.password_task_searches.contains_key(&task_id) {
             return false;
         }
-        let (vault, label, lookup_path) = (
+        let (vault, label, lookup_path, meta) = (
             self.vault.clone(),
             password_label(&archive),
             archive.clone(),
+            self.vault_meta.clone(),
         );
         let cancel = CancelToken::new();
         self.password_task_searches.insert(task_id, cancel.clone());
@@ -577,11 +668,21 @@ impl MainView {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let candidates = match PasswordBook::new(vault).try_candidates_with_cancel(
-                        Some(&label),
-                        MAX_AUTO_PASSWORD_CANDIDATES,
-                        &search,
-                    ) {
+                    let fp = match archive_fingerprint_with_cancel(&lookup_path, &search) {
+                        Ok(fp) => Some(fp),
+                        Err(rz_core::Error::Cancelled) => {
+                            return Err(PasswordSearchFailure::Archive(rz_core::Error::Cancelled));
+                        }
+                        Err(_) => None,
+                    };
+                    let candidates = match PasswordBook::new(vault)
+                        .try_candidates_for_archive_with_cancel(
+                            fp.as_deref(),
+                            Some(&label),
+                            &meta,
+                            MAX_AUTO_PASSWORD_CANDIDATES,
+                            &search,
+                        ) {
                         Ok(candidates) => candidates,
                         Err(rz_core::Error::Cancelled) => {
                             return Err(PasswordSearchFailure::Archive(rz_core::Error::Cancelled));
@@ -651,13 +752,28 @@ impl MainView {
         self.cancel_password_search();
         self.cancel_all_password_task_searches();
         let vault = self.vault.clone();
-        cx.background_executor()
-            .spawn(async move {
-                for label in vault.labels() {
-                    let _ = vault.delete(&label);
+        let now = crate::vault_ui::now_unix_secs();
+        cx.spawn(async move |this, cx| {
+            let removed = cx
+                .background_executor()
+                .spawn(async move {
+                    let labels = vault.labels();
+                    for label in &labels {
+                        let _ = vault.delete(label);
+                    }
+                    labels
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                for label in removed {
+                    this.vault_meta.record_delete(&label, now);
                 }
-            })
-            .detach();
+                this.save_vault_meta(cx);
+                this.refresh_password_book(cx);
+                this.schedule_auto_vault_sync(cx);
+            });
+        })
+        .detach();
         self.say(Notice::Info(self.tool_text("passwords_cleared").into()), cx);
     }
 }

@@ -52,6 +52,9 @@ impl LibarchiveReader {
             modified: info.modified,
             encrypted: false,
             unix_mode: Some(info.mode & 0o7777),
+            link_target: info.symlink_target,
+            method: None,
+            crc32: None,
         }
     }
 

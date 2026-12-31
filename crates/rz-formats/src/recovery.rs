@@ -15,7 +15,7 @@ pub fn sevenz_entries(
     visit: &mut dyn FnMut(&Entry, &mut dyn Read) -> Result<()>,
     issue: &mut dyn FnMut(String, bool),
 ) -> Result<()> {
-    use crate::sevenz_fmt::{describe, map_err};
+    use crate::sevenz_fmt::{describe_with_archive, map_err};
     use sevenz_rust2::{Archive, BlockDecoder, Password};
     let password = Password::new(password.unwrap_or(""));
     let mut input = Controlled {
@@ -44,7 +44,7 @@ pub fn sevenz_entries(
         let mut failure = None;
         let result = decoder.for_each_entries(&mut |f, data| {
             let index = (f as *const _ as usize - base) / stride;
-            match visit(&describe(index, f), data) {
+            match visit(&describe_with_archive(index, f, &archive), data) {
                 Ok(()) => {
                     delivered.insert(index);
                     Ok(true)
@@ -76,7 +76,10 @@ pub fn sevenz_entries(
     for (index, file) in archive.files.iter().enumerate() {
         cancel.check()?;
         if archive.stream_map.file_block_index[index].is_none() {
-            visit(&describe(index, file), &mut std::io::empty())?;
+            visit(
+                &describe_with_archive(index, file, &archive),
+                &mut std::io::empty(),
+            )?;
         }
     }
     Ok(())
@@ -208,6 +211,9 @@ fn describe<R: Read>(
         modified: None,
         encrypted: file.encrypted(),
         unix_mode: mode,
+        link_target: None,
+        method: Some(format!("{:?}", file.compression())),
+        crc32: (!file.is_dir()).then_some(file.crc32()),
     })
 }
 

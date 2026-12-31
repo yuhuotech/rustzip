@@ -173,7 +173,13 @@ impl MainView {
     }
 
     pub fn select_directory_item(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        self.directory_items_mut().selected = Some(path);
+        self.directory_items_mut().select_only(path);
+        self.notice = None;
+        cx.notify();
+    }
+
+    pub fn toggle_directory_mark(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.directory_items_mut().toggle_mark(path);
         self.notice = None;
         cx.notify();
     }
@@ -463,7 +469,8 @@ impl MainView {
             return div().h(px(28.)).into_any_element();
         };
         let p = palette(cx);
-        let on = self.directory_items().selected.as_ref() == Some(&item.path);
+        let on = self.directory_items().selected.as_ref() == Some(&item.path)
+            || (self.page == Page::Folder && self.directory_items().marked.contains(&item.path));
         let overview = self.page == Page::Favorites;
         let path = item.path.clone();
         let select_on_right = path.clone();
@@ -489,9 +496,13 @@ impl MainView {
             .when(!on, |d| d.hover(|d| d.bg(p.hover)))
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 this.directory_focus.focus(window, cx);
-                this.select_directory_item(path.clone(), cx);
-                if event.click_count() >= 2 {
-                    this.open_directory_item(path.clone(), kind == RowKind::Dir, window, cx);
+                if this.page == Page::Folder && event.modifiers().secondary() {
+                    this.toggle_directory_mark(path.clone(), cx);
+                } else {
+                    this.select_directory_item(path.clone(), cx);
+                    if event.click_count() >= 2 {
+                        this.open_directory_item(path.clone(), kind == RowKind::Dir, window, cx);
+                    }
                 }
             }))
             .on_mouse_down(

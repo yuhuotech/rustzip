@@ -115,8 +115,14 @@ pub fn open(path: &Path) -> Result<Box<dyn ArchiveReader>> {
     if let Some(paths) = volumes::zip_volume_paths(path)? {
         return Ok(Box::new(zip_fmt::ZipReader::new_volumes(paths, path)?));
     }
+    if let Some(paths) = volumes::zip_numbered_volume_paths(path)? {
+        return Ok(Box::new(zip_fmt::ZipReader::new_raw_volumes(paths, path)?));
+    }
     if let Some(paths) = volumes::sevenz_volume_paths(path)? {
         return Ok(Box::new(sevenz_fmt::SevenReader::new_volumes(paths)?));
+    }
+    if let Some((paths, comp)) = volumes::tar_volume_paths(path)? {
+        return Ok(Box::new(tar_fmt::TarReader::new_volumes(paths, comp)));
     }
     let mut file = File::open(path)?;
     let format = sniff(&mut file)?;
@@ -200,7 +206,7 @@ pub fn create(
     }
     let file = File::create(path)?;
     Ok(match format {
-        OutputFormat::Zip => Box::new(zip_out::ZipOut::new(file, opts)),
+        OutputFormat::Zip => Box::new(zip_out::ZipOut::new(file, opts)?),
         OutputFormat::SevenZ => Box::new(sevenz_fmt::SevenOut::new(file, opts)?),
         OutputFormat::Tar(c) => Box::new(tar_fmt::TarOut::new(file, c, opts)?),
         OutputFormat::Single(c) => Box::new(single::SingleOut::new(file, c, opts)?),

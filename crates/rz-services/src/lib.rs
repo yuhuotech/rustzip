@@ -10,11 +10,13 @@ mod http;
 mod keychain;
 mod recycle;
 mod sysinfo;
+mod webdav;
 
 pub use http::{HttpFetcher, HttpSender};
-pub use keychain::KeychainStore;
+pub use keychain::{KeychainStore, KeychainSyncSecrets};
 pub use recycle::move_to_trash;
 pub use sysinfo::environment;
+pub use webdav::WebDavVaultBackend;
 
 /// Where the update manifest lives: a file attached to the latest GitHub release.
 pub const UPDATE_MANIFEST_URL: &str =

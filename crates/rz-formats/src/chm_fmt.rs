@@ -96,6 +96,9 @@ impl ChmReader {
                         modified: None,
                         encrypted: false,
                         unix_mode: None,
+                        link_target: None,
+                        method: Some("LZX".into()),
+                        crc32: None,
                     });
                     source.push(entry);
                     if visible.len() == 1 || visible.len().is_multiple_of(CHM_PROGRESS_INTERVAL) {

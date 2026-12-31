@@ -7,6 +7,7 @@ pub mod assets;
 mod audio_preview;
 pub mod brand;
 pub mod dialog;
+pub mod dialogs_ext;
 pub mod history;
 mod image_preview;
 pub mod launch;
@@ -19,6 +20,7 @@ pub mod rows;
 pub mod services;
 pub mod text;
 pub mod tools;
+pub mod vault_ui;
 mod video_preview;
 pub mod view;
 
@@ -49,8 +51,15 @@ actions!(
         RowExtractNamed,
         RowCopyPath,
         RowAddHere,
+        RowMkdir,
+        RowMove,
+        RowHashEntry,
         RowRename,
         RowDelete,
+        EditArchiveComment,
+        ChangeArchivePassword,
+        ToggleTree,
+        OpenQuickPreview,
         SelectAllRows,
         // Right click on the empty part of the list.
         BlankAdd
@@ -74,6 +83,7 @@ pub fn install_app_actions(cx: &mut App) {
         KeyBinding::new("secondary-shift-r", RepairArchive, None),
         // In the window's own context, so a text box keeps its own select-all.
         KeyBinding::new("secondary-a", SelectAllRows, Some("RustZip")),
+        KeyBinding::new("space", OpenQuickPreview, Some("RustZip")),
     ]);
     set_app_language("auto", cx);
     cx.on_window_closed(|cx, _| {
@@ -188,8 +198,24 @@ pub fn open_launch_in_running_window(launch: &launch::Launch, cx: &mut App) -> b
                 for p in launch.extract_here.iter().cloned() {
                     m.extract_here(p, cx);
                 }
+                for p in launch.extract_named.iter().cloned() {
+                    m.extract_named_archive(p, cx);
+                }
+                for p in launch.extract_to.iter().cloned() {
+                    m.extract_archive_to(p, window, cx);
+                }
                 if !launch.compress.is_empty() {
-                    m.open_compress(launch.compress.clone(), window, cx);
+                    // If the compress dialog is already open, merge burst selections into it.
+                    if let Some(view::Overlay::Compress(form)) = &mut m.overlay {
+                        for p in launch.compress.iter().cloned() {
+                            if !form.sources.contains(&p) {
+                                form.sources.push(p);
+                            }
+                        }
+                        cx.notify();
+                    } else {
+                        m.open_compress(launch.compress.clone(), window, cx);
+                    }
                 }
             });
         }
@@ -199,36 +225,89 @@ pub fn open_launch_in_running_window(launch: &launch::Launch, cx: &mut App) -> b
 }
 
 /// Forwards local file opens and Finder actions to the main window.
-pub fn listen_for_open_urls(app: &Application) -> std::sync::mpsc::Receiver<launch::Launch> {
+pub fn listen_for_open_urls(
+    app: &Application,
+) -> (
+    std::sync::mpsc::Sender<launch::Launch>,
+    std::sync::mpsc::Receiver<launch::Launch>,
+) {
     let (tx, rx) = std::sync::mpsc::channel::<launch::Launch>();
+    let url_tx = tx.clone();
     app.on_open_urls(move |urls| {
         let mut request = launch::Launch::default();
         for parsed in urls.iter().filter_map(|url| launch::parse_system_url(url)) {
             request.extend(parsed);
         }
         if !request.is_empty() {
-            let _ = tx.send(request);
+            let _ = url_tx.send(request);
         }
     });
-    rx
+    (tx, rx)
 }
 
-/// Dispatches system URL actions on the app thread after the callback returns.
+/// Dispatches system URL and single-instance IPC actions on the app thread.
+///
+/// Multi-selection context menu launches on Windows fire one process per selected item
+/// within tens of milliseconds; incoming `--compress` bursts are debounced over a short
+/// window (~250ms) so they open a single combined compress dialog.
 pub fn forward_open_urls(rx: std::sync::mpsc::Receiver<launch::Launch>, cx: &mut App) {
     cx.spawn(async move |cx| {
+        let mut pending_compress = launch::Launch::default();
+        let mut last_compress_at: Option<std::time::Instant> = None;
         loop {
             cx.background_executor()
-                .timer(std::time::Duration::from_millis(200))
+                .timer(std::time::Duration::from_millis(80))
                 .await;
             if rz_app::update_runtime::startup_pending() {
                 continue;
             }
+            let mut immediate = launch::Launch::default();
+            let mut saw_any = false;
             while let Ok(request) = rx.try_recv() {
+                saw_any = true;
+                if !request.compress.is_empty() {
+                    pending_compress.extend(launch::Launch {
+                        compress: request.compress,
+                        ..Default::default()
+                    });
+                    last_compress_at = Some(std::time::Instant::now());
+                }
+                immediate.extend(launch::Launch {
+                    open: request.open,
+                    extract_here: request.extract_here,
+                    extract_named: request.extract_named,
+                    extract_to: request.extract_to,
+                    compress: Vec::new(),
+                });
+            }
+            if saw_any && !immediate.is_empty() {
+                let dispatch = immediate;
                 cx.update(|cx| {
-                    if !open_launch_in_running_window(&request, cx) {
-                        open_main_window(request, cx);
+                    if !open_launch_in_running_window(&dispatch, cx) {
+                        open_main_window(dispatch, cx);
                     }
                 });
+            } else if saw_any && pending_compress.is_empty() {
+                // Bare activation request from a second launch with no paths.
+                let empty = launch::Launch::default();
+                cx.update(|cx| {
+                    if !open_launch_in_running_window(&empty, cx) {
+                        open_main_window(empty, cx);
+                    }
+                });
+            }
+            if let Some(at) = last_compress_at
+                && at.elapsed() >= std::time::Duration::from_millis(250)
+            {
+                let dispatch = std::mem::take(&mut pending_compress);
+                last_compress_at = None;
+                if !dispatch.is_empty() {
+                    cx.update(|cx| {
+                        if !open_launch_in_running_window(&dispatch, cx) {
+                            open_main_window(dispatch, cx);
+                        }
+                    });
+                }
             }
         }
     })
@@ -282,6 +361,7 @@ pub fn open_main_window(launch: launch::Launch, cx: &mut App) {
             // Passwords go to the system keychain when it works; if not, nothing is kept.
             if rz_services::KeychainStore::available() {
                 m.vault = std::sync::Arc::new(rz_services::KeychainStore);
+                m.sync_secrets = std::sync::Arc::new(rz_services::KeychainSyncSecrets);
             }
             m.show_first_run_notice(cx);
             m.start_background_services(cx);
@@ -291,6 +371,12 @@ pub fn open_main_window(launch: launch::Launch, cx: &mut App) {
         }
         for p in launch.extract_here {
             main.update(cx, |m, cx| m.extract_here(p, cx));
+        }
+        for p in launch.extract_named {
+            main.update(cx, |m, cx| m.extract_named_archive(p, cx));
+        }
+        for p in launch.extract_to {
+            main.update(cx, |m, cx| m.extract_archive_to(p, window, cx));
         }
         if !launch.compress.is_empty() {
             main.update(cx, |m, cx| m.open_compress(launch.compress, window, cx));

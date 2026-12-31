@@ -1,9 +1,11 @@
 use rz_core::{
-    resolve_threads, ArchiveReader, ArchiveWriter, CancelToken, Caps, CreateOptions, Entry,
-    EntryKind, Error, FileSource, NewEntry, NoProgress, ParallelBlocks, Progress, ProgressSink,
-    Result,
+    resolve_threads, ArchiveReader, ArchiveWriter, CancelToken, Caps, CompressionMethodChoice,
+    CreateOptions, Entry, EntryKind, Error, FileSource, NewEntry, NoProgress, ParallelBlocks,
+    Progress, ProgressSink, Result,
 };
-use sevenz_rust2::encoder_options::{AesEncoderOptions, Lzma2Options};
+use sevenz_rust2::encoder_options::{
+    AesEncoderOptions, Bzip2Options, DeflateOptions, Lzma2Options, ZstandardOptions,
+};
 use sevenz_rust2::{
     ArchiveEntry, ArchiveReader as SzReader, ArchiveWriter as SzWriter, BlockDecoder,
     EncoderConfiguration, EncoderMethod, NtTime, Password, SourceReader,
@@ -62,6 +64,43 @@ fn unix_to_nt(t: i64) -> Option<NtTime> {
     NtTime::try_from(st).ok()
 }
 
+fn sevenz_method_name(id: &[u8]) -> Option<&'static str> {
+    match id {
+        EncoderMethod::ID_COPY => Some("Copy"),
+        EncoderMethod::ID_LZMA => Some("LZMA"),
+        EncoderMethod::ID_LZMA2 => Some("LZMA2"),
+        EncoderMethod::ID_DEFLATE => Some("Deflate"),
+        EncoderMethod::ID_BZIP2 => Some("BZip2"),
+        EncoderMethod::ID_ZSTD => Some("Zstd"),
+        EncoderMethod::ID_PPMD => Some("PPMd"),
+        EncoderMethod::ID_AES256_SHA256 => None,
+        _ => None,
+    }
+}
+
+pub(crate) fn describe_with_archive(
+    index: usize,
+    f: &ArchiveEntry,
+    archive: &sevenz_rust2::Archive,
+) -> Entry {
+    let mut entry = describe(index, f);
+    if let Some(Some(block_idx)) = archive.stream_map.file_block_index.get(index) {
+        if let Some(block) = archive.blocks.get(*block_idx) {
+            let encrypted = block
+                .coders
+                .iter()
+                .any(|c| c.encoder_method_id() == EncoderMethod::ID_AES256_SHA256);
+            entry.encrypted = encrypted;
+            entry.method = block
+                .coders
+                .iter()
+                .find_map(|c| sevenz_method_name(c.encoder_method_id()))
+                .map(str::to_string);
+        }
+    }
+    entry
+}
+
 pub(crate) fn describe(index: usize, f: &ArchiveEntry) -> Entry {
     let attrs = f.has_windows_attributes.then_some(f.windows_attributes);
     let unix_mode = attrs
@@ -89,6 +128,9 @@ pub(crate) fn describe(index: usize, f: &ArchiveEntry) -> Entry {
             .flatten(),
         encrypted: false,
         unix_mode: unix_mode.map(|m| m & 0o7777),
+        link_target: None,
+        method: None,
+        crc32: (f.has_crc && !f.is_directory).then_some(f.crc as u32),
     }
 }
 
@@ -147,6 +189,10 @@ impl ArchiveReader for SevenReader {
         }
     }
 
+    fn is_solid(&self) -> bool {
+        self.archive().is_ok_and(|r| r.archive().is_solid)
+    }
+
     fn set_password(&mut self, password: &str) -> Result<()> {
         self.password = Some(password.to_string());
         Ok(())
@@ -163,12 +209,13 @@ impl ArchiveReader for SevenReader {
     ) -> Result<Vec<Entry>> {
         cancel.check()?;
         let r = self.archive()?;
-        let files = &r.archive().files;
+        let archive = r.archive();
+        let files = &archive.files;
         let mut entries = Vec::with_capacity(files.len());
         let mut bytes_done = 0u64;
         for (index, file) in files.iter().enumerate() {
             cancel.check()?;
-            let entry = describe(index, file);
+            let entry = describe_with_archive(index, file, archive);
             bytes_done = bytes_done.saturating_add(entry.size);
             entries.push(entry);
             progress.update(Progress {
@@ -213,7 +260,27 @@ impl ArchiveReader for SevenReader {
         let mut failure: Option<Error> = None;
         let mut visit_entry = |f: &ArchiveEntry, data: &mut dyn Read| {
             let index = (f as *const ArchiveEntry as usize - base) / stride;
-            match visit(&describe(index, f), data) {
+            let mut entry = describe_with_archive(index, f, archive);
+            if entry.kind == EntryKind::Symlink && entry.size <= 4096 {
+                let mut target_bytes = Vec::new();
+                if data.take(4097).read_to_end(&mut target_bytes).is_ok()
+                    && target_bytes.len() <= 4096
+                {
+                    if let Ok(target) = String::from_utf8(target_bytes) {
+                        if !target.is_empty() && !target.contains('\0') {
+                            entry.link_target = Some(target);
+                        }
+                    }
+                }
+                match visit(&entry, &mut std::io::empty()) {
+                    Ok(()) => return Ok(true),
+                    Err(e) => {
+                        failure = Some(e);
+                        return Ok(false);
+                    }
+                }
+            }
+            match visit(&entry, data) {
                 Ok(()) => {
                     // The decoder is sequential: whatever the visitor left unread must be consumed.
                     std::io::copy(data, &mut std::io::sink())?;
@@ -341,7 +408,27 @@ impl ArchiveReader for SevenReader {
         let decoder = BlockDecoder::new(1, block, archive, &password, &mut source);
         let outcome = decoder.for_each_entries(&mut |file, data| {
             let index = (file as *const ArchiveEntry as usize - base) / stride;
-            match visit(&describe(index, file), data) {
+            let mut entry = describe_with_archive(index, file, archive);
+            if entry.kind == EntryKind::Symlink && entry.size <= 4096 {
+                let mut target_bytes = Vec::new();
+                if data.take(4097).read_to_end(&mut target_bytes).is_ok()
+                    && target_bytes.len() <= 4096
+                {
+                    if let Ok(target) = String::from_utf8(target_bytes) {
+                        if !target.is_empty() && !target.contains('\0') {
+                            entry.link_target = Some(target);
+                        }
+                    }
+                }
+                match visit(&entry, &mut std::io::empty()) {
+                    Ok(()) => return Ok(true),
+                    Err(error) => {
+                        failure = Some(error);
+                        return Ok(false);
+                    }
+                }
+            }
+            match visit(&entry, data) {
                 Ok(()) => {
                     std::io::copy(data, &mut std::io::sink())?;
                     Ok(true)
@@ -387,21 +474,55 @@ impl SevenOut {
         let password = opts.password.as_deref().filter(|p| !p.is_empty());
         if let Some(pw) = password {
             methods.push(AesEncoderOptions::new(Password::new(pw)).into());
-            // Hides file names too, like `7z a -mhe`.
-            writer.set_encrypt_header(true);
+            // Encrypts headers (`-mhe`) by default, or leaves names readable when disabled.
+            writer.set_encrypt_header(opts.encrypt_headers);
         }
         let threads = resolve_threads(opts.threads).clamp(1, 256) as u32;
         let level = opts.level.min(9);
-        if level == 0 {
-            if opts.dictionary_size.is_some() {
-                return Err(Error::Unsupported(
-                    "a 7z dictionary is not used when compression level is 0".into(),
-                ));
+        let effective = match opts.method {
+            CompressionMethodChoice::Auto if level == 0 => CompressionMethodChoice::Store,
+            CompressionMethodChoice::Auto => CompressionMethodChoice::Lzma2,
+            other => other,
+        };
+        match effective {
+            CompressionMethodChoice::Store => {
+                if opts.dictionary_size.is_some() {
+                    return Err(Error::Unsupported(
+                        "a 7z dictionary is not used when storing without compression".into(),
+                    ));
+                }
+                methods.push(EncoderConfiguration::new(EncoderMethod::COPY));
             }
-            methods.push(EncoderConfiguration::new(EncoderMethod::COPY));
-        } else {
-            let (lzma, _, _) = lzma_options(opts, level, threads)?;
-            methods.push(lzma.into());
+            CompressionMethodChoice::Auto | CompressionMethodChoice::Lzma2 => {
+                let (lzma, _, _) = lzma_options(opts, level.max(1), threads)?;
+                methods.push(lzma.into());
+            }
+            CompressionMethodChoice::Deflate => {
+                if opts.dictionary_size.is_some() {
+                    return Err(Error::Unsupported(
+                        "a 7z dictionary size applies only to LZMA2".into(),
+                    ));
+                }
+                methods.push(DeflateOptions::from_level(level.clamp(1, 9)).into());
+            }
+            CompressionMethodChoice::Bzip2 => {
+                if opts.dictionary_size.is_some() {
+                    return Err(Error::Unsupported(
+                        "a 7z dictionary size applies only to LZMA2".into(),
+                    ));
+                }
+                methods.push(Bzip2Options::from_level(level.clamp(1, 9)).into());
+            }
+            CompressionMethodChoice::Zstd => {
+                if opts.dictionary_size.is_some() {
+                    return Err(Error::Unsupported(
+                        "a 7z dictionary size applies only to LZMA2".into(),
+                    ));
+                }
+                const ZSTD_LEVELS: [u32; 10] = [1, 1, 3, 5, 7, 9, 11, 14, 17, 19];
+                methods
+                    .push(ZstandardOptions::from_level(ZSTD_LEVELS[level.min(9) as usize]).into());
+            }
         }
         writer.set_content_methods(methods);
         Ok(Self {
@@ -552,6 +673,22 @@ impl ArchiveWriter for SevenOut {
     fn add_dir(&mut self, e: &NewEntry) -> Result<()> {
         self.writer
             .push_archive_entry::<&[u8]>(Self::entry(e, true, self.portable), None)
+            .map_err(map_err)?;
+        Ok(())
+    }
+
+    fn add_symlink(&mut self, e: &NewEntry, target: &str) -> Result<()> {
+        let name = e.name.trim_end_matches('/');
+        let mut entry = ArchiveEntry::new_file(name);
+        if let Some(nt) = e.modified.and_then(unix_to_nt) {
+            entry.has_last_modified_date = true;
+            entry.last_modified_date = nt;
+        }
+        entry.has_windows_attributes = true;
+        entry.windows_attributes = ATTR_ARCHIVE | ATTR_UNIX_EXTENSION | (0o120777 << 16);
+        let bytes = target.as_bytes();
+        self.writer
+            .push_archive_entry(entry, Some(bytes))
             .map_err(map_err)?;
         Ok(())
     }
@@ -722,5 +859,112 @@ mod tests {
         assert!(solid.archive().is_solid);
         assert!(!limited.archive().is_solid);
         assert!(!non_solid.archive().is_solid);
+    }
+
+    #[test]
+    fn encrypted_7z_entries_report_encryption_method_and_crc32() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("secret.7z");
+        let options = CreateOptions {
+            level: 3,
+            threads: 1,
+            password: Some("s3cr3t".into()),
+            ..CreateOptions::default()
+        };
+        let mut writer = SevenOut::new(File::create(&path).unwrap(), &options).unwrap();
+        let data = b"123456789";
+        writer
+            .add_file(
+                &NewEntry {
+                    name: "note.txt".into(),
+                    size: data.len() as u64,
+                    unix_mode: Some(0o644),
+                    modified: None,
+                },
+                &mut Cursor::new(data),
+            )
+            .unwrap();
+        Box::new(writer).finish().unwrap();
+
+        let mut reader = SevenReader::new(&path).unwrap();
+        reader.set_password("s3cr3t").unwrap();
+        let entries = reader.entries().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert!(entries[0].encrypted);
+        assert_eq!(entries[0].method.as_deref(), Some("LZMA2"));
+        assert_eq!(entries[0].crc32, Some(0xcbf4_3926));
+    }
+
+    #[test]
+    fn sevenz_supports_unencrypted_headers_and_multiple_compression_methods() {
+        let dir = tempfile::tempdir().unwrap();
+        let plain_headers = dir.path().join("plain-headers.7z");
+        let opts = CreateOptions {
+            level: 3,
+            threads: 1,
+            password: Some("s3cr3t".into()),
+            encrypt_headers: false,
+            ..CreateOptions::default()
+        };
+        let mut writer = SevenOut::new(File::create(&plain_headers).unwrap(), &opts).unwrap();
+        let entry = NewEntry {
+            name: "visible-name.txt".into(),
+            size: 6,
+            unix_mode: None,
+            modified: None,
+        };
+        writer
+            .add_file(&entry, &mut Cursor::new(b"hidden"))
+            .unwrap();
+        Box::new(writer).finish().unwrap();
+
+        let mut reader = SevenReader::new(&plain_headers).unwrap();
+        let entries = reader.entries().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].path, "visible-name.txt");
+        assert!(entries[0].encrypted);
+        assert!(matches!(reader.open(&entries[0]), Err(Error::Password)));
+        reader.set_password("s3cr3t").unwrap();
+        let mut out = Vec::new();
+        reader
+            .open(&entries[0])
+            .unwrap()
+            .read_to_end(&mut out)
+            .unwrap();
+        assert_eq!(out, b"hidden");
+
+        for (method, expected) in [
+            (CompressionMethodChoice::Store, "Copy"),
+            (CompressionMethodChoice::Deflate, "Deflate"),
+            (CompressionMethodChoice::Bzip2, "BZip2"),
+            (CompressionMethodChoice::Zstd, "Zstd"),
+            (CompressionMethodChoice::Lzma2, "LZMA2"),
+        ] {
+            let p = dir.path().join(format!("{expected}.7z"));
+            let mopts = CreateOptions {
+                level: 3,
+                threads: 1,
+                method,
+                ..CreateOptions::default()
+            };
+            let mut w = SevenOut::new(File::create(&p).unwrap(), &mopts).unwrap();
+            let payload = b"repeated sevenz method content ".repeat(16);
+            let e = NewEntry {
+                name: "m.txt".into(),
+                size: payload.len() as u64,
+                unix_mode: None,
+                modified: None,
+            };
+            w.add_file(&e, &mut Cursor::new(payload.as_slice()))
+                .unwrap();
+            Box::new(w).finish().unwrap();
+
+            let mut r = SevenReader::new(&p).unwrap();
+            let list = r.entries().unwrap();
+            assert_eq!(list[0].method.as_deref(), Some(expected));
+            let mut got = Vec::new();
+            r.open(&list[0]).unwrap().read_to_end(&mut got).unwrap();
+            assert_eq!(got, payload);
+        }
     }
 }

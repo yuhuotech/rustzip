@@ -41,6 +41,55 @@ pub fn safe_join(root: &Path, entry_path: &str) -> Result<PathBuf> {
     Ok(out)
 }
 
+const MAX_SYMLINK_TARGET_BYTES: usize = 4096;
+
+/// Validates a symbolic link target stored at `entry_path` (archive-relative).
+///
+/// Only non-empty relative targets without NUL bytes, drive letters, or Windows
+/// reserved device names whose resolved path stays strictly inside the archive /
+/// extraction root are accepted. Returns the normalized POSIX target string and
+/// the resolved root-relative path.
+pub fn safe_symlink_target(entry_path: &str, target: &str) -> Option<(String, String)> {
+    if target.is_empty() || target.len() > MAX_SYMLINK_TARGET_BYTES || target.contains('\0') {
+        return None;
+    }
+    let normalized_target = target.replace('\\', "/");
+    if normalized_target.starts_with('/') || normalized_target.contains(':') {
+        return None;
+    }
+    let clean_entry = rz_core::clean_path(entry_path);
+    if clean_entry.is_empty() {
+        return None;
+    }
+    let mut stack: Vec<&str> = match clean_entry.rsplit_once('/') {
+        Some((parent, _)) => parent.split('/').filter(|p| !p.is_empty()).collect(),
+        None => Vec::new(),
+    };
+    if stack.contains(&"..") {
+        return None;
+    }
+    for part in normalized_target.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                stack.pop()?;
+            }
+            name => {
+                let stem = name.split('.').next().unwrap_or("").to_ascii_uppercase();
+                if RESERVED.contains(&stem.as_str()) {
+                    return None;
+                }
+                stack.push(name);
+            }
+        }
+    }
+    if stack.is_empty() {
+        return None;
+    }
+    let resolved = stack.join("/");
+    Some((normalized_target, resolved))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -77,6 +126,33 @@ mod tests {
             "a/b:c",
         ] {
             assert!(safe_join(&root(), p).is_err(), "should reject {p:?}");
+        }
+    }
+
+    #[test]
+    fn validates_safe_and_unsafe_symlink_targets() {
+        assert_eq!(
+            safe_symlink_target("dir/link", "../ok.txt"),
+            Some(("../ok.txt".into(), "ok.txt".into()))
+        );
+        assert_eq!(
+            safe_symlink_target("app/Current", "Versions/A"),
+            Some(("Versions/A".into(), "app/Versions/A".into()))
+        );
+        for (entry, target) in [
+            ("link", "/etc/passwd"),
+            ("link", "../outside"),
+            ("dir/link", "../../outside"),
+            ("link", "C:/Windows/win.ini"),
+            ("link", ""),
+            ("link", "a\0b"),
+            ("dir/link", ".."),
+            ("dir/link", "CON.txt"),
+        ] {
+            assert!(
+                safe_symlink_target(entry, target).is_none(),
+                "should reject ({entry:?} -> {target:?})"
+            );
         }
     }
 }

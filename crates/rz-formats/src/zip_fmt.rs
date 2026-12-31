@@ -19,10 +19,17 @@ pub(crate) fn map_err(e: ZipError) -> Error {
     }
 }
 
+enum ZipVolumeSet {
+    /// PKWARE spanning volumes (`.z01`, `.z02`, ..., `.zip`) with 4-byte spanning signature.
+    Spanned(Vec<PathBuf>),
+    /// Byte-split volumes (`.zip.001`, `.zip.002`, ...) concatenated without a marker.
+    RawSplit(Vec<PathBuf>),
+}
+
 pub struct ZipReader {
     archive: ZipArchive<ZipSource>,
     path: PathBuf,
-    volume_paths: Option<Vec<PathBuf>>,
+    volume_paths: Option<ZipVolumeSet>,
     password: Option<Vec<u8>>,
     encoding: Option<&'static encoding_rs::Encoding>,
 }
@@ -96,7 +103,20 @@ impl ZipReader {
         Ok(Self {
             archive,
             path: path.to_path_buf(),
-            volume_paths: Some(paths),
+            volume_paths: Some(ZipVolumeSet::Spanned(paths)),
+            password: None,
+            encoding: None,
+        })
+    }
+
+    pub fn new_raw_volumes(paths: Vec<PathBuf>, path: &Path) -> Result<Self> {
+        let source =
+            crate::volumes::MultipartReader::open(&paths, 0, std::collections::BTreeMap::new())?;
+        let archive = ZipArchive::new(ZipSource::Volumes(source)).map_err(map_err)?;
+        Ok(Self {
+            archive,
+            path: path.to_path_buf(),
+            volume_paths: Some(ZipVolumeSet::RawSplit(paths)),
             password: None,
             encoding: None,
         })
@@ -123,6 +143,19 @@ pub(crate) fn unix_to_dos(t: i64) -> Option<DateTime> {
     DateTime::from_date_and_time(y, mo as u8, d as u8, h as u8, mi as u8, (s & !1) as u8).ok()
 }
 
+fn compression_method_name(method: zip::CompressionMethod) -> String {
+    match method {
+        zip::CompressionMethod::Stored => "Store".into(),
+        zip::CompressionMethod::Deflated => "Deflate".into(),
+        zip::CompressionMethod::Bzip2 => "BZip2".into(),
+        zip::CompressionMethod::Zstd => "Zstd".into(),
+        zip::CompressionMethod::Aes => "AES".into(),
+        other => format!("{other:?}"),
+    }
+}
+
+const MAX_ZIP_SYMLINK_BYTES: u64 = 4096;
+
 impl ArchiveReader for ZipReader {
     fn format_name(&self) -> &'static str {
         "zip"
@@ -134,6 +167,11 @@ impl ArchiveReader for ZipReader {
             solid: false,
             writable: true,
         }
+    }
+
+    fn archive_comment(&self) -> Option<String> {
+        let raw = self.archive.comment();
+        (!raw.is_empty()).then(|| String::from_utf8_lossy(raw).into_owned())
     }
 
     fn entries(&mut self) -> Result<Vec<Entry>> {
@@ -163,6 +201,7 @@ impl ArchiveReader for ZipReader {
         let forced = self.encoding.is_some();
         let enc = self.encoding.or_else(|| guess_encoding(&raw_names));
         let mut out = Vec::with_capacity(self.archive.len());
+        let mut symlink_indexes = Vec::new();
         for (index, raw) in raw_names.iter().enumerate() {
             cancel.check()?;
             let f = self.archive.by_index_raw(index).map_err(map_err)?;
@@ -174,16 +213,52 @@ impl ArchiveReader for ZipReader {
             } else {
                 EntryKind::File
             };
+            let size = f.size();
+            let encrypted = f.encrypted();
+            let method = Some(compression_method_name(f.compression()));
+            let crc32 = (!f.is_dir()).then_some(f.crc32());
+            if kind == EntryKind::Symlink
+                && size <= MAX_ZIP_SYMLINK_BYTES
+                && (!encrypted || self.password.is_some())
+            {
+                symlink_indexes.push((out.len(), index, encrypted));
+            }
             out.push(Entry {
                 index,
                 path: decode_name(raw, enc, forced),
                 kind,
-                size: f.size(),
+                size,
                 packed_size: Some(f.compressed_size()),
                 modified: f.last_modified().map(dos_to_unix),
-                encrypted: f.encrypted(),
+                encrypted,
                 unix_mode: mode,
+                link_target: None,
+                method,
+                crc32,
             });
+        }
+        for (out_idx, zip_idx, encrypted) in symlink_indexes {
+            cancel.check()?;
+            let opened = match (&self.password, encrypted) {
+                (Some(pw), true) => self.archive.by_index_decrypt(zip_idx, pw).ok(),
+                (_, false) => self.archive.by_index(zip_idx).ok(),
+                (None, true) => None,
+            };
+            if let Some(file) = opened {
+                let mut buf = Vec::new();
+                if file
+                    .take(MAX_ZIP_SYMLINK_BYTES + 1)
+                    .read_to_end(&mut buf)
+                    .is_ok()
+                    && buf.len() as u64 <= MAX_ZIP_SYMLINK_BYTES
+                {
+                    if let Ok(target) = String::from_utf8(buf) {
+                        if !target.is_empty() && !target.contains('\0') {
+                            out[out_idx].link_target = Some(target);
+                        }
+                    }
+                }
+            }
         }
         Ok(out)
     }
@@ -203,7 +278,12 @@ impl ArchiveReader for ZipReader {
     fn reopen(&self) -> Option<Result<Box<dyn ArchiveReader>>> {
         let open = || -> Result<Box<dyn ArchiveReader>> {
             let mut r = match &self.volume_paths {
-                Some(paths) => ZipReader::new_volumes(paths.clone(), &self.path)?,
+                Some(ZipVolumeSet::Spanned(paths)) => {
+                    ZipReader::new_volumes(paths.clone(), &self.path)?
+                }
+                Some(ZipVolumeSet::RawSplit(paths)) => {
+                    ZipReader::new_raw_volumes(paths.clone(), &self.path)?
+                }
                 None => ZipReader::new(File::open(&self.path)?, &self.path)?,
             };
             r.password.clone_from(&self.password);

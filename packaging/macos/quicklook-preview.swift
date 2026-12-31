@@ -112,8 +112,14 @@ struct ZipIndex {
         }
         try handle.seek(toOffset: centralOffset)
         let directory = try readExactly(handle, count: count)
-        var entries = [ZipEntry]()
-        entries.reserveCapacity(min(expectedCount, displayedEntries))
+        struct RawEntry {
+            let rawName: Data
+            let utf8Flag: Bool
+            let size: UInt64
+            let encrypted: Bool
+        }
+        var rawEntries = [RawEntry]()
+        rawEntries.reserveCapacity(min(expectedCount, displayedEntries))
         var totalSize: UInt64 = 0
         var cursor = 0
         var parsedCount = 0
@@ -134,7 +140,6 @@ struct ZipIndex {
                 throw PreviewFailure.invalidArchive
             }
             let rawName = directory.subdata(in: nameStart..<extraStart)
-            let name = safeName(rawName, utf8: flags & (1 << 11) != 0)
             let size: UInt64
             if plainSize32 == UInt32.max {
                 guard let largeSize = zip64UncompressedSize(
@@ -147,11 +152,29 @@ struct ZipIndex {
                 size = UInt64(plainSize32)
             }
             totalSize = totalSize.addingReportingOverflow(size).overflow ? UInt64.max : totalSize + size
-            if entries.count < displayedEntries {
-                entries.append(ZipEntry(name: name, size: size, encrypted: flags & 1 != 0))
+            if rawEntries.count < displayedEntries {
+                rawEntries.append(
+                    RawEntry(
+                        rawName: rawName,
+                        utf8Flag: flags & (1 << 11) != 0,
+                        size: size,
+                        encrypted: flags & 1 != 0
+                    )
+                )
             }
             cursor = next
             parsedCount += 1
+        }
+        let nonUtf8Samples = rawEntries
+            .filter { !$0.utf8Flag && String(data: $0.rawName, encoding: .utf8) == nil }
+            .map(\.rawName)
+        let fallbackEncoding = detectLegacyEncoding(samples: nonUtf8Samples)
+        let entries = rawEntries.map { item in
+            ZipEntry(
+                name: safeName(item.rawName, utf8: item.utf8Flag, fallback: fallbackEncoding),
+                size: item.size,
+                encrypted: item.encrypted
+            )
         }
         return ZipIndex(
             entries: entries,
@@ -208,10 +231,86 @@ struct ZipIndex {
         return nil
     }
 
-    private static func safeName(_ bytes: Data, utf8: Bool) -> String {
-        let decoded = utf8
-            ? String(data: bytes, encoding: .utf8)
-            : String(data: bytes, encoding: .macOSRoman)
+    private static func legacyCandidateEncodings() -> [String.Encoding] {
+        let gb18030 = String.Encoding(
+            rawValue: CFStringConvertEncodingToNSStringEncoding(
+                CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)
+            )
+        )
+        let shiftJis = String.Encoding(
+            rawValue: CFStringConvertEncodingToNSStringEncoding(
+                CFStringEncoding(CFStringEncodings.dosJapanese.rawValue)
+            )
+        )
+        let eucKr = String.Encoding(
+            rawValue: CFStringConvertEncodingToNSStringEncoding(
+                CFStringEncoding(CFStringEncodings.dosKorean.rawValue)
+            )
+        )
+        let big5 = String.Encoding(
+            rawValue: CFStringConvertEncodingToNSStringEncoding(
+                CFStringEncoding(CFStringEncodings.big5_HKSCS_1999.rawValue)
+            )
+        )
+        let lang = (Locale.preferredLanguages.first ?? "").lowercased()
+        if lang.hasPrefix("zh-hant") || lang.hasPrefix("zh-tw") || lang.hasPrefix("zh-hk") {
+            return [big5, gb18030, shiftJis, eucKr, .windowsCP1252, .macOSRoman]
+        }
+        if lang.hasPrefix("ja") {
+            return [shiftJis, gb18030, eucKr, big5, .windowsCP1252, .macOSRoman]
+        }
+        if lang.hasPrefix("ko") {
+            return [eucKr, gb18030, shiftJis, big5, .windowsCP1252, .macOSRoman]
+        }
+        return [gb18030, shiftJis, eucKr, big5, .windowsCP1252, .macOSRoman]
+    }
+
+    private static func detectLegacyEncoding(samples: [Data]) -> String.Encoding {
+        let candidates = legacyCandidateEncodings()
+        guard !samples.isEmpty else { return candidates.first ?? .macOSRoman }
+        var combined = Data()
+        for sample in samples {
+            combined.append(sample)
+            combined.append(0x0A)
+        }
+        var lossy: ObjCBool = false
+        let detected = NSString.stringEncoding(
+            for: combined,
+            encodingOptions: [
+                .suggestedEncodingsKey: candidates.map(\.rawValue),
+                .allowLossyKey: false,
+            ],
+            convertedString: nil,
+            usedLossyConversion: &lossy
+        )
+        if detected != 0, !lossy.boolValue {
+            let encoding = String.Encoding(rawValue: detected)
+            if samples.allSatisfy({ String(data: $0, encoding: encoding) != nil }) {
+                return encoding
+            }
+        }
+        for candidate in candidates {
+            if samples.allSatisfy({ String(data: $0, encoding: candidate) != nil }) {
+                return candidate
+            }
+        }
+        return .macOSRoman
+    }
+
+    private static func safeName(_ bytes: Data, utf8: Bool, fallback: String.Encoding) -> String {
+        let decoded: String?
+        if utf8 {
+            decoded = String(data: bytes, encoding: .utf8)
+        } else if let validUtf8 = String(data: bytes, encoding: .utf8) {
+            decoded = validUtf8
+        } else if let preferred = String(data: bytes, encoding: fallback) {
+            decoded = preferred
+        } else {
+            decoded = legacyCandidateEncodings()
+                .lazy
+                .compactMap { String(data: bytes, encoding: $0) }
+                .first
+        }
         return (decoded ?? String(decoding: bytes, as: UTF8.self)).unicodeScalars.map { scalar in
             CharacterSet.controlCharacters.contains(scalar) ? "�" : String(scalar)
         }.joined()

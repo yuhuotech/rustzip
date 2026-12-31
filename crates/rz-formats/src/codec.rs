@@ -45,7 +45,17 @@ impl Compression {
         threads: usize,
         memory_budget: u64,
     ) -> Result<Box<dyn Read + Send>> {
-        let buffered = BufReader::with_capacity(256 * 1024, file);
+        self.reader_from_read(file, threads, memory_budget)
+    }
+
+    /// Wraps any readable stream in the matching decompressor.
+    pub fn reader_from_read<R: Read + Send + 'static>(
+        self,
+        source: R,
+        threads: usize,
+        memory_budget: u64,
+    ) -> Result<Box<dyn Read + Send>> {
+        let buffered = BufReader::with_capacity(256 * 1024, source);
         if self == Compression::Bzip2 {
             let workers = decode_worker_count(threads, memory_budget);
             if workers > 1 {

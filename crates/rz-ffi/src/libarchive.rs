@@ -30,6 +30,7 @@ pub struct EntryInfo {
     pub size: Option<u64>,
     pub mode: u32,
     pub modified: Option<i64>,
+    pub symlink_target: Option<String>,
 }
 
 /// One archive reader owns one libarchive handle and must not be shared concurrently.
@@ -130,12 +131,18 @@ impl Reader {
         } else {
             None
         };
+        let symlink_target = if (filetype & 0o170000) == 0o120000 {
+            entry_symlink(entry)
+        } else {
+            None
+        };
         Ok(Some(EntryInfo {
             pathname,
             kind,
             size,
             mode,
             modified,
+            symlink_target,
         }))
     }
 
@@ -242,6 +249,28 @@ fn entry_string(entry: *mut sys::archive_entry, utf8: bool) -> Option<String> {
         // SAFETY: The current archive header owns a NUL-terminated pathname.
         Some(
             unsafe { CStr::from_ptr(pathname) }
+                .to_string_lossy()
+                .into_owned(),
+        )
+    }
+}
+
+fn entry_symlink(entry: *mut sys::archive_entry) -> Option<String> {
+    // SAFETY: `entry` is the current valid header returned by archive_read_next_header.
+    let target = unsafe {
+        let utf8 = sys::archive_entry_symlink_utf8(entry);
+        if utf8.is_null() {
+            sys::archive_entry_symlink(entry)
+        } else {
+            utf8
+        }
+    };
+    if target.is_null() {
+        None
+    } else {
+        // SAFETY: The current archive header owns a NUL-terminated symlink target string.
+        Some(
+            unsafe { CStr::from_ptr(target) }
                 .to_string_lossy()
                 .into_owned(),
         )

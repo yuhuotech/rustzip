@@ -9,11 +9,12 @@ use crate::dialog::{Dialog, Tone};
 use crate::open_requests::OpenRequests;
 use crate::recent::{self, RecentList, RecentSort};
 use crate::rows::FileRows;
-use crate::services::UpdateState;
+use crate::services::{ManualUpdateCheck, UpdateState};
 use crate::{
-    BlankAdd, CloseTab, ExtractAll, FocusSearch, NewArchiveDialog, OpenArchiveDialog, OpenSettings,
-    RowAddHere, RowCopyPath, RowDelete, RowExtractHere, RowExtractNamed, RowExtractTo, RowOpen,
-    RowRename, SelectAllRows,
+    BlankAdd, ChangeArchivePassword, CloseTab, EditArchiveComment, ExtractAll, FocusSearch,
+    NewArchiveDialog, OpenArchiveDialog, OpenQuickPreview, OpenSettings, RowAddHere, RowCopyPath,
+    RowDelete, RowExtractHere, RowExtractNamed, RowExtractTo, RowHashEntry, RowMkdir, RowMove,
+    RowOpen, RowRename, SelectAllRows, ToggleTree,
 };
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::*;
@@ -27,9 +28,9 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rz_app::browse::{ArchiveTree, Row, RowKind, compression_ratio, format_size};
 use rz_app::passwords::{MemoryStore, SecretStore};
-use rz_app::settings::{OnConflict, Settings, Theme};
+use rz_app::settings::{OnConflict, Settings, SymlinkSetting, Theme};
 use rz_app::tasks::{ErrorCode, JobKind, JobSpec, TaskId, TaskInfo, TaskManager, TaskState};
-use rz_core::{CancelToken, CreateOptions, Error};
+use rz_core::{CancelToken, CompressionMethodChoice, CreateOptions, Error};
 use rz_formats::OutputFormat;
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
@@ -108,12 +109,16 @@ pub struct Preview {
     pub image: Option<Arc<Image>>,
     pub text: Option<String>,
     pub audio: Option<Arc<[u8]>>,
+    /// Raw PDF bytes retained so multi-page quick preview can render additional pages.
+    pub pdf_bytes: Option<Arc<[u8]>>,
+    pub pdf_page: usize,
+    pub pdf_total_pages: usize,
 }
 
 struct ExternalDragExport {
-    entry: String,
+    entries: Vec<String>,
     _directory: tempfile::TempDir,
-    path: PathBuf,
+    paths: Vec<(PathBuf, bool)>,
 }
 
 #[derive(Clone, Copy)]
@@ -157,17 +162,24 @@ pub struct PasswordPrompt {
 pub enum Format {
     Zip,
     SevenZ,
+    Tar,
     TarZst,
     TarXz,
     TarGz,
     TarBz2,
     TarLz4,
+    Gz,
+    Xz,
+    Zst,
+    Bz2,
+    Lz4,
 }
 
 impl Format {
-    pub const ALL: [Format; 7] = [
+    pub const ALL: [Format; 8] = [
         Format::Zip,
         Format::SevenZ,
+        Format::Tar,
         Format::TarZst,
         Format::TarXz,
         Format::TarGz,
@@ -175,16 +187,55 @@ impl Format {
         Format::TarLz4,
     ];
 
+    pub const SINGLE: [Format; 5] = [
+        Format::Gz,
+        Format::Xz,
+        Format::Zst,
+        Format::Bz2,
+        Format::Lz4,
+    ];
+
+    pub fn from_extension(ext: &str) -> Self {
+        match ext {
+            "7z" => Format::SevenZ,
+            "tar" => Format::Tar,
+            "tar.zst" => Format::TarZst,
+            "tar.xz" => Format::TarXz,
+            "tar.gz" => Format::TarGz,
+            "tar.bz2" => Format::TarBz2,
+            "tar.lz4" => Format::TarLz4,
+            "gz" => Format::Gz,
+            "xz" => Format::Xz,
+            "zst" => Format::Zst,
+            "bz2" => Format::Bz2,
+            "lz4" => Format::Lz4,
+            _ => Format::Zip,
+        }
+    }
+
     pub fn extension(self) -> &'static str {
         match self {
             Format::Zip => "zip",
             Format::SevenZ => "7z",
+            Format::Tar => "tar",
             Format::TarZst => "tar.zst",
             Format::TarXz => "tar.xz",
             Format::TarGz => "tar.gz",
             Format::TarBz2 => "tar.bz2",
             Format::TarLz4 => "tar.lz4",
+            Format::Gz => "gz",
+            Format::Xz => "xz",
+            Format::Zst => "zst",
+            Format::Bz2 => "bz2",
+            Format::Lz4 => "lz4",
         }
+    }
+
+    pub fn is_single_file(self) -> bool {
+        matches!(
+            self,
+            Format::Gz | Format::Xz | Format::Zst | Format::Bz2 | Format::Lz4
+        )
     }
 
     pub fn supports_password(self) -> bool {
@@ -218,29 +269,47 @@ impl Preset {
 
 pub struct CompressForm {
     pub sources: Vec<PathBuf>,
+    pub output_dir: PathBuf,
     pub name: Entity<InputState>,
     pub password: Entity<InputState>,
     pub volume_size: Entity<InputState>,
     pub dictionary_size: Entity<InputState>,
     pub solid_block_size: Entity<InputState>,
+    pub exclude_patterns: Entity<InputState>,
+    pub comment: Entity<InputState>,
     pub format: Format,
     pub preset: Preset,
+    pub method: CompressionMethodChoice,
+    pub threads: usize,
+    pub encrypt_headers: bool,
+    pub scan_duplicates: bool,
+    pub delete_sources_after_verify: bool,
+    pub show_advanced: bool,
+    pub estimated: Option<(u64, u64)>,
 }
 
 pub enum Overlay {
     Transform(crate::tools::TransformForm),
     PasswordEdit(crate::tools::PasswordForm),
     PasswordDelete(String),
+    VaultTransfer(crate::vault_ui::VaultTransferForm),
+    PasswordSync(crate::vault_ui::PasswordSyncForm),
     RecoveryReport(TaskId),
     ComparisonReport(TaskId),
     Password(PasswordPrompt),
-    Compress(CompressForm),
+    Compress(Box<CompressForm>),
     DuplicatePrompt {
-        job: JobSpec,
+        job: Box<JobSpec>,
         groups: Vec<rz_app::duplicates::DuplicateGroup>,
         scan_incomplete: bool,
     },
+    ConfirmDeleteSources {
+        job: Box<JobSpec>,
+        sources: Vec<PathBuf>,
+    },
     Settings,
+    About,
+    QuickPreview,
     /// Shown once, on the first start: what the anonymous statistics are.
     Privacy,
     /// Deleting these entries from the archive, waiting for the user to agree.
@@ -249,6 +318,10 @@ pub enum Overlay {
     Rename(RenamePrompt),
     /// Moving an archive file to the trash, waiting for the user to agree.
     ConfirmTrash(PathBuf),
+    /// Prompts for mkdir, move, ZIP comment, or changing/removing archive password.
+    ArchiveInput(Box<crate::dialogs_ext::ArchiveInputPrompt>),
+    /// Entry checksum calculation & expected-digest verification dialog.
+    HashVerify(Box<crate::dialogs_ext::HashVerifyPrompt>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -276,12 +349,23 @@ pub struct MainView {
     pub tasks: TaskManager,
     pub task_view: Vec<TaskInfo>,
     pub settings: Settings,
+    settings_section: u8,
     pub(crate) settings_path: Option<PathBuf>,
     pub history: rz_app::history::History,
     pub history_path: Option<PathBuf>,
     /// Where remembered passwords live; the system keychain in the real application.
     pub vault: Arc<dyn SecretStore>,
+    /// Isolated keychain slots for WebDAV password and vault encryption passphrase.
+    pub sync_secrets: Arc<dyn rz_app::vault_sync::SyncSecretStore>,
+    pub vault_meta_path: Option<PathBuf>,
+    pub vault_meta: rz_app::passwords::VaultMeta,
+    pub vault_sync_status: crate::vault_ui::VaultSyncStatus,
+    pub(crate) vault_sync_debounce_gen: u64,
+    pub sync_backend_factory: crate::vault_ui::SyncBackendFactory,
+    pub sync_allow_insecure_validation: bool,
     pub update: Option<crate::services::UpdateState>,
+    pub manual_update_check: ManualUpdateCheck,
+    pub show_tree: bool,
     pub notice: Option<Notice>,
     notice_gen: u64,
     pub overlay: Option<Overlay>,
@@ -294,13 +378,14 @@ pub struct MainView {
     preview_request: u64,
     preview_cancel: Option<(u64, CancelToken)>,
     external_drag_export: Option<ExternalDragExport>,
-    external_drag_key: Option<(PathBuf, String)>,
+    external_drag_key: Option<(PathBuf, Vec<String>)>,
     external_drag_cancel: Option<CancelToken>,
     external_drag_generation: u64,
     pdf_preview_status: Option<(PathBuf, String, PdfPreviewStatus)>,
     audio_preview_status: Option<(PathBuf, String, AudioPreviewStatus)>,
     audio_player: Option<AudioPlayer>,
     audio_playing: Option<AudioKey>,
+    audio_progress: Option<(AudioKey, Duration, Duration, bool)>,
     audio_generation: u64,
     video_preview_status: Option<(PathBuf, String, VideoPreviewStatus)>,
     /// The statistics notice was opened from the settings, so it goes back there.
@@ -322,8 +407,17 @@ pub struct MainView {
     tests: HashMap<TaskId, PathBuf>,
     /// Which archive each running add/delete belongs to, to read it again afterwards.
     edits: HashMap<TaskId, PathBuf>,
+    /// Pending archive password changes so `reload_archive` reopens with the new password.
+    pub(crate) pending_password_changes: HashMap<TaskId, (PathBuf, Option<String>)>,
     /// Compression jobs waiting for their content-based duplicate scan.
     duplicate_scans: HashMap<TaskId, JobSpec>,
+    /// Verified compression jobs whose sources should be moved to Trash upon success.
+    trash_sources_after_compress: HashMap<TaskId, Vec<PathBuf>>,
+    /// Compare task -> (left_path, right_path, left_pw, right_pw) for diff/extract actions.
+    pub(crate) compare_pairs: HashMap<TaskId, (PathBuf, PathBuf, Option<String>, Option<String>)>,
+    /// Active inline text diff state shown inside the comparison report dialog.
+    pub(crate) compare_diff_state: Option<crate::dialogs_ext::CompareDiffState>,
+    compress_estimate_gen: u64,
 }
 
 /// Reads the whole entry list of an archive. Runs off the UI thread.
@@ -333,77 +427,119 @@ pub fn load_archive(path: &Path, password: Option<&str>) -> Result<(ArchiveTree,
         reader.set_password(pw)?;
     }
     let entries = reader.entries()?;
+    let comment = reader.archive_comment();
+    let solid = reader.is_solid();
     Ok((
-        ArchiveTree::build(entries),
+        ArchiveTree::build(entries).with_metadata(comment, solid),
         reader.format_name().to_string(),
     ))
 }
 
-fn stage_external_drag_file(
+fn stage_external_drag_entries(
     archive: PathBuf,
-    entry: rz_core::Entry,
+    entries: Vec<String>,
+    single_file: Option<rz_core::Entry>,
+    cwd: String,
     password: Option<String>,
-    options: rz_engine::ExtractOptions,
+    mut options: rz_engine::ExtractOptions,
     cancel: CancelToken,
 ) -> Result<ExternalDragExport, Error> {
     cancel.check()?;
-    let mut reader = rz_formats::open(&archive)?;
-    if let Some(password) = password.as_deref() {
-        reader.set_password(password)?;
-    }
-    reader.set_read_control(cancel.clone(), options.max_total);
-    reader.set_ratio_limit(options.max_ratio, options.ratio_check_above);
-    reader.set_decode_config(options.threads, options.memory_budget);
-    if entry.kind != rz_core::EntryKind::File {
-        return Err(Error::Unsupported(
-            "Only regular files can be dragged out".into(),
-        ));
-    }
-    if entry.size > options.max_total {
-        return Err(Error::LimitExceeded(
-            "Selected file exceeds the extraction limit".into(),
-        ));
-    }
-    let name = entry
-        .path
-        .rsplit('/')
-        .next()
-        .filter(|name| rz_app::modify::valid_name(name))
-        .ok_or_else(|| Error::UnsafePath("Selected archive file name".into()))?;
-    let directory = tempfile::tempdir()?;
-    let output_path = rz_engine::safe_join(directory.path(), name)?;
-    let mut output = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&output_path)?;
-    let mut input = reader.open(&entry)?;
-    let mut bytes_written = 0u64;
-    let mut buffer = [0u8; 64 * 1024];
-    loop {
-        cancel.check()?;
-        let count = input.read(&mut buffer)?;
-        if count == 0 {
-            break;
+    if let Some(entry) = single_file {
+        let mut reader = rz_formats::open(&archive)?;
+        if let Some(password) = password.as_deref() {
+            reader.set_password(password)?;
         }
-        bytes_written = bytes_written
-            .checked_add(count as u64)
-            .ok_or_else(|| Error::LimitExceeded("Selected file size overflow".into()))?;
-        if bytes_written > entry.size || bytes_written > options.max_total {
+        reader.set_read_control(cancel.clone(), options.max_total);
+        reader.set_ratio_limit(options.max_ratio, options.ratio_check_above);
+        reader.set_decode_config(options.threads, options.memory_budget);
+        if entry.size > options.max_total {
             return Err(Error::LimitExceeded(
-                "Selected file exceeded its declared size".into(),
+                "Selected file exceeds the extraction limit".into(),
             ));
         }
-        output.write_all(&buffer[..count])?;
+        let name = entry
+            .path
+            .rsplit('/')
+            .next()
+            .filter(|name| rz_app::modify::valid_name(name))
+            .ok_or_else(|| Error::UnsafePath("Selected archive file name".into()))?;
+        let directory = tempfile::tempdir()?;
+        let output_path = rz_engine::safe_join(directory.path(), name)?;
+        let mut output = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&output_path)?;
+        let mut input = reader.open(&entry)?;
+        let mut bytes_written = 0u64;
+        let mut buffer = [0u8; 64 * 1024];
+        loop {
+            cancel.check()?;
+            let count = input.read(&mut buffer)?;
+            if count == 0 {
+                break;
+            }
+            bytes_written = bytes_written
+                .checked_add(count as u64)
+                .ok_or_else(|| Error::LimitExceeded("Selected file size overflow".into()))?;
+            if bytes_written > entry.size || bytes_written > options.max_total {
+                return Err(Error::LimitExceeded(
+                    "Selected file exceeded its declared size".into(),
+                ));
+            }
+            output.write_all(&buffer[..count])?;
+        }
+        if bytes_written != entry.size {
+            return Err(Error::Corrupt("Selected archive file was truncated".into()));
+        }
+        output.sync_all()?;
+        cancel.check()?;
+        return Ok(ExternalDragExport {
+            entries,
+            _directory: directory,
+            paths: vec![(output_path, false)],
+        });
     }
-    if bytes_written != entry.size {
-        return Err(Error::Corrupt("Selected archive file was truncated".into()));
-    }
-    output.sync_all()?;
+
+    let directory = tempfile::tempdir()?;
+    let mut reader = rz_formats::open(&archive)?;
+    options.only = Some(entries.clone());
+    options.password = password;
+    let mut no_progress = rz_core::NoProgress;
+    rz_engine::extract(
+        &mut *reader,
+        directory.path(),
+        &options,
+        &cancel,
+        &mut no_progress,
+    )?;
     cancel.check()?;
+    let base = if cwd.is_empty() {
+        directory.path().to_path_buf()
+    } else {
+        let candidate = rz_engine::safe_join(directory.path(), &cwd)?;
+        if candidate.is_dir() {
+            candidate
+        } else {
+            directory.path().to_path_buf()
+        }
+    };
+    let mut staged = Vec::new();
+    for item in std::fs::read_dir(&base)? {
+        let item = item?;
+        let p = item.path();
+        staged.push((p.clone(), p.is_dir()));
+    }
+    staged.sort_by(|a, b| a.0.cmp(&b.0));
+    if staged.is_empty() {
+        return Err(Error::Unsupported(
+            "Selected entries produced no files to drag out".into(),
+        ));
+    }
     Ok(ExternalDragExport {
-        entry: entry.path,
+        entries,
         _directory: directory,
-        path: output_path,
+        paths: staged,
     })
 }
 
@@ -525,6 +661,18 @@ impl MainView {
             }
         })
         .detach();
+        let vault_meta_path = settings_path
+            .as_deref()
+            .and_then(Path::parent)
+            .map(|dir| dir.join("vault_meta.json"));
+        let vault_meta = vault_meta_path
+            .as_deref()
+            .map(rz_app::passwords::VaultMeta::load)
+            .unwrap_or_default();
+        let vault_sync_status = vault_meta.last_sync_at.map_or(
+            crate::vault_ui::VaultSyncStatus::Idle,
+            crate::vault_ui::VaultSyncStatus::Synced,
+        );
         Self {
             locations: crate::locations::LocationsState::default(),
             directory_focus: cx.focus_handle(),
@@ -536,9 +684,19 @@ impl MainView {
             tasks: TaskManager::new(2),
             task_view: Vec::new(),
             settings,
+            settings_section: 0,
             settings_path,
             vault: Arc::new(MemoryStore::default()),
+            sync_secrets: Arc::new(rz_app::vault_sync::MemorySyncSecrets::default()),
+            vault_meta_path,
+            vault_meta,
+            vault_sync_status,
+            vault_sync_debounce_gen: 0,
+            sync_backend_factory: crate::vault_ui::default_sync_backend_factory(),
+            sync_allow_insecure_validation: false,
             update: None,
+            manual_update_check: ManualUpdateCheck::Idle,
+            show_tree: true,
             notice: None,
             notice_gen: 0,
             overlay: None,
@@ -560,6 +718,7 @@ impl MainView {
             audio_preview_status: None,
             audio_player: None,
             audio_playing: None,
+            audio_progress: None,
             audio_generation: 0,
             video_preview_status: None,
             privacy_from_settings: false,
@@ -574,7 +733,12 @@ impl MainView {
             announced: HashSet::new(),
             tests: HashMap::new(),
             edits: HashMap::new(),
+            pending_password_changes: HashMap::new(),
             duplicate_scans: HashMap::new(),
+            trash_sources_after_compress: HashMap::new(),
+            compare_pairs: HashMap::new(),
+            compare_diff_state: None,
+            compress_estimate_gen: 0,
         }
     }
 
@@ -680,10 +844,8 @@ impl MainView {
             t.delegate_mut().show(tree, &cwd, &filter);
             t.refresh(cx);
         });
-        if self.page == Page::Archive
-            && let Some(selected) = self.current().and_then(|archive| archive.selected.clone())
-        {
-            self.prepare_external_drag(selected, cx);
+        if self.page == Page::Archive {
+            self.sync_external_drag(cx);
         } else {
             self.invalidate_external_drag(cx);
         }
@@ -1213,10 +1375,10 @@ impl MainView {
                     self.table
                         .update(cx, |t, _| t.delegate_mut().mark_only(&path));
                     if let Some(a) = self.current_mut() {
-                        a.selected = Some(path.clone());
+                        a.selected = Some(path);
                     }
                     self.leave_notice();
-                    self.prepare_external_drag(path, cx);
+                    self.sync_external_drag(cx);
                     self.load_preview(cx);
                     cx.notify();
                 }
@@ -1259,37 +1421,49 @@ impl MainView {
         });
     }
 
-    fn prepare_external_drag(&mut self, path: String, cx: &mut Context<Self>) {
+    fn sync_external_drag(&mut self, cx: &mut Context<Self>) {
+        let picked = self.picked_paths(cx);
         let Some(archive) = self.current() else {
             self.invalidate_external_drag(cx);
             return;
         };
-        let Some(row) = archive
-            .tree
-            .find(&path)
-            .filter(|row| row.kind == RowKind::File)
-        else {
+        let drag_entries: Vec<String> = picked
+            .into_iter()
+            .filter(|path| {
+                archive
+                    .tree
+                    .find(path)
+                    .is_some_and(|row| matches!(row.kind, RowKind::File | RowKind::Dir))
+            })
+            .collect();
+        if drag_entries.is_empty() {
             self.invalidate_external_drag(cx);
             return;
-        };
-        let Some(entry) = row
-            .entry
-            .and_then(|index| archive.tree.entries().get(index).cloned())
-        else {
-            self.invalidate_external_drag(cx);
-            return;
+        }
+        let single_file = if drag_entries.len() == 1 {
+            archive
+                .tree
+                .find(&drag_entries[0])
+                .filter(|row| row.kind == RowKind::File)
+                .and_then(|row| {
+                    row.entry
+                        .and_then(|index| archive.tree.entries().get(index).cloned())
+                })
+        } else {
+            None
         };
         let archive_path = archive.path.clone();
         let password = archive.password.clone();
-        let key = (archive_path.clone(), entry.path.clone());
+        let cwd = archive.cwd.clone();
+        let key = (archive_path.clone(), drag_entries.clone());
         if self.external_drag_key.as_ref() == Some(&key) {
             if let Some(export) = &self.external_drag_export {
-                let staged = export.path.clone();
-                let entry_path = export.entry.clone();
+                let staged = export.paths.clone();
+                let entry_paths = export.entries.clone();
                 self.table.update(cx, |table, cx| {
                     table
                         .delegate_mut()
-                        .set_external_drag_path(&entry_path, staged);
+                        .set_external_drag_batch(entry_paths, staged);
                     cx.notify();
                 });
             }
@@ -1298,27 +1472,29 @@ impl MainView {
 
         self.invalidate_external_drag(cx);
         let generation = self.external_drag_generation;
-        self.external_drag_key = Some(key);
+        self.external_drag_key = Some(key.clone());
         let cancel = CancelToken::new();
         self.external_drag_cancel = Some(cancel.clone());
         let options = self.settings.extract_options(password.clone());
-        let expected_entry = entry.path.clone();
-        let expected_archive = archive_path.clone();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    stage_external_drag_file(archive_path, entry, password, options, cancel)
+                    stage_external_drag_entries(
+                        archive_path,
+                        drag_entries,
+                        single_file,
+                        cwd,
+                        password,
+                        options,
+                        cancel,
+                    )
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 let still_selected = this.external_drag_generation == generation
-                    && this.external_drag_key.as_ref()
-                        == Some(&(expected_archive.clone(), expected_entry.clone()))
-                    && this.current().is_some_and(|opened| {
-                        opened.path == expected_archive
-                            && opened.selected.as_deref() == Some(path.as_str())
-                    });
+                    && this.external_drag_key.as_ref() == Some(&key)
+                    && this.current().is_some_and(|opened| opened.path == key.0);
                 if !still_selected {
                     return;
                 }
@@ -1326,9 +1502,10 @@ impl MainView {
                 match result {
                     Ok(export) => {
                         this.table.update(cx, |table, cx| {
-                            table
-                                .delegate_mut()
-                                .set_external_drag_path(&export.entry, export.path.clone());
+                            table.delegate_mut().set_external_drag_batch(
+                                export.entries.clone(),
+                                export.paths.clone(),
+                            );
                             cx.notify();
                         });
                         this.external_drag_export = Some(export);
@@ -1401,6 +1578,53 @@ impl MainView {
             encoding: self.settings.forced_encoding().map(str::to_string),
         };
         self.submit(spec, cx);
+    }
+
+    /// "Extract to <name>/": unpacks `archive` into a sibling folder named after it.
+    pub fn extract_named_archive(&mut self, archive: PathBuf, cx: &mut Context<Self>) {
+        let Some(dest) = recent::archive_named_folder(&archive, &self.settings.language) else {
+            return;
+        };
+        let spec = JobSpec::Extract {
+            archive,
+            dest,
+            opts: self.settings.extract_options(None),
+            smart: false,
+            encoding: self.settings.forced_encoding().map(str::to_string),
+        };
+        self.submit(spec, cx);
+    }
+
+    /// "Extract to…": prompts for a destination folder and extracts `archive` into it.
+    pub fn extract_archive_to(
+        &mut self,
+        archive: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(self.tool_text("dialog_extract_to").into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await
+                && let Some(dest) = paths.into_iter().next()
+            {
+                let _ = this.update(cx, |this, cx| {
+                    let spec = JobSpec::Extract {
+                        archive,
+                        dest,
+                        opts: this.settings.extract_options(None),
+                        smart: this.settings.smart_extract,
+                        encoding: this.settings.forced_encoding().map(str::to_string),
+                    };
+                    this.submit(spec, cx);
+                });
+            }
+        })
+        .detach();
     }
 
     pub fn start_extract(
@@ -1561,6 +1785,7 @@ impl MainView {
                 _ => None,
             };
         }
+        self.sync_external_drag(cx);
         self.load_preview(cx);
         cx.notify();
     }
@@ -1591,6 +1816,7 @@ impl MainView {
             t.delegate_mut().mark_all();
             cx.notify();
         });
+        self.sync_external_drag(cx);
         self.leave_notice();
         cx.notify();
     }
@@ -1628,23 +1854,197 @@ impl MainView {
         if left.path == right.path {
             return;
         }
+        let (left_path, right_path) = (left.path.clone(), right.path.clone());
+        let (left_pw, right_pw) = (left.password.clone(), right.password.clone());
+        self.start_compare_paths(left_path, right_path, left_pw, right_pw, cx);
+    }
+
+    /// Prompts for another archive file on disk and compares it against the active archive.
+    pub fn pick_compare_archive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(left) = self.current() else { return };
+        let (left_path, left_pw) = (left.path.clone(), left.password.clone());
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(self.tool_text("compare_pick_file").into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await
+                && let Some(right_path) = paths.into_iter().next()
+            {
+                let _ = this.update(cx, |this, cx| {
+                    let right_pw = this
+                        .archives
+                        .iter()
+                        .find(|a| a.path == right_path)
+                        .and_then(|a| a.password.clone());
+                    this.start_compare_paths(left_path, right_path, left_pw, right_pw, cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn start_compare_paths(
+        &mut self,
+        left_path: PathBuf,
+        right_path: PathBuf,
+        left_pw: Option<String>,
+        right_pw: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         let spec = JobSpec::Compare {
-            left: left.path.clone(),
-            right: right.path.clone(),
+            left: left_path.clone(),
+            right: right_path.clone(),
             options: rz_app::compare::CompareOptions {
-                left_password: left
-                    .password
+                left_password: left_pw
                     .as_ref()
                     .map(|password| zeroize::Zeroizing::new(password.clone())),
-                right_password: right
-                    .password
+                right_password: right_pw
                     .as_ref()
                     .map(|password| zeroize::Zeroizing::new(password.clone())),
                 encoding: self.settings.forced_encoding().map(str::to_string),
                 limits: self.settings.extract_options(None),
             },
         };
-        self.submit(spec, cx);
+        let id = self.submit(spec, cx);
+        self.compare_pairs
+            .insert(id, (left_path, right_path, left_pw, right_pw));
+    }
+
+    /// Loads both text versions of a changed entry off-thread and computes an inline diff.
+    pub fn load_compare_text_diff(
+        &mut self,
+        task_id: TaskId,
+        path: String,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((left_path, right_path, left_pw, right_pw)) =
+            self.compare_pairs.get(&task_id).cloned()
+        else {
+            return;
+        };
+        let encoding = self.settings.forced_encoding().map(str::to_string);
+        self.compare_diff_state = Some(crate::dialogs_ext::CompareDiffState::Loading {
+            task_id,
+            path: path.clone(),
+        });
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let target = path.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let read_text =
+                        |archive: &Path, pw: Option<&str>, entry_path: &str| -> Option<String> {
+                            let mut reader = rz_formats::open(archive).ok()?;
+                            if let Some(pw) = pw {
+                                reader.set_password(pw).ok()?;
+                            }
+                            if let Some(enc) = encoding.as_deref() {
+                                reader.set_encoding(enc).ok()?;
+                            }
+                            let entry = reader
+                                .entries()
+                                .ok()?
+                                .into_iter()
+                                .find(|e| rz_core::clean_path(&e.path) == entry_path)?;
+                            let bytes = rz_app::preview::read_entry(
+                                archive,
+                                &entry,
+                                pw,
+                                encoding.as_deref(),
+                                rz_app::preview::MAX_TEXT_BYTES,
+                            )
+                            .ok()?;
+                            rz_app::preview::decode_text(bytes)
+                        };
+                    let left = read_text(&left_path, left_pw.as_deref(), &target)?;
+                    let right = read_text(&right_path, right_pw.as_deref(), &target)?;
+                    Some(rz_app::compare::diff_text_lines(&left, &right, 500))
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.compare_diff_state = Some(match result {
+                    Some(lines) => crate::dialogs_ext::CompareDiffState::Ready {
+                        task_id,
+                        path,
+                        lines,
+                    },
+                    None => crate::dialogs_ext::CompareDiffState::Unavailable { task_id, path },
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Prompts for a folder and extracts all Added/Changed entries from the right archive.
+    pub fn extract_compare_diffs(
+        &mut self,
+        task_id: TaskId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((_, right_path, _, right_pw)) = self.compare_pairs.get(&task_id).cloned() else {
+            return;
+        };
+        let paths: Vec<String> = self
+            .task_view
+            .iter()
+            .find(|t| t.id == task_id)
+            .and_then(|t| t.summary.as_ref())
+            .and_then(|s| s.comparison.as_ref())
+            .map(|report| {
+                report
+                    .differences
+                    .iter()
+                    .filter(|d| {
+                        matches!(
+                            d.kind,
+                            rz_app::compare::DifferenceKind::Added
+                                | rz_app::compare::DifferenceKind::Changed
+                        )
+                    })
+                    .map(|d| d.path.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        if paths.is_empty() {
+            self.say(
+                Notice::Info(self.tool_text("compare_no_extractable").into()),
+                cx,
+            );
+            return;
+        }
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(self.tool_text("dialog_extract_to").into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(dests))) = rx.await
+                && let Some(dest) = dests.into_iter().next()
+            {
+                let _ = this.update(cx, |this, cx| {
+                    let mut opts = this.settings.extract_options(right_pw);
+                    opts.only = Some(paths);
+                    this.submit(
+                        JobSpec::Extract {
+                            archive: right_path,
+                            dest,
+                            opts,
+                            smart: false,
+                            encoding: this.settings.forced_encoding().map(str::to_string),
+                        },
+                        cx,
+                    );
+                });
+            }
+        })
+        .detach();
     }
 
     /// Next to the archive, in a folder named after it.
@@ -1775,10 +2175,10 @@ impl MainView {
         cx.notify();
     }
 
-    fn submit_edit(&mut self, edit: rz_app::modify::Edit, cx: &mut Context<Self>) {
+    pub(crate) fn submit_edit(&mut self, edit: rz_app::modify::Edit, cx: &mut Context<Self>) {
         let Some(a) = self.current() else { return };
         let archive = a.path.clone();
-        self.submit_edit_on(archive, edit, cx);
+        let _ = self.submit_edit_on_returning_id(archive, edit, cx);
     }
 
     /// Queues a change to an open archive, which need not be the one on screen.
@@ -1788,6 +2188,15 @@ impl MainView {
         edit: rz_app::modify::Edit,
         cx: &mut Context<Self>,
     ) {
+        let _ = self.submit_edit_on_returning_id(archive, edit, cx);
+    }
+
+    pub(crate) fn submit_edit_on_returning_id(
+        &mut self,
+        archive: PathBuf,
+        edit: rz_app::modify::Edit,
+        cx: &mut Context<Self>,
+    ) -> TaskId {
         let password = self
             .archives
             .iter()
@@ -1804,6 +2213,7 @@ impl MainView {
         };
         let id = self.submit(spec, cx);
         self.edits.insert(id, archive);
+        id
     }
 
     // ----- renaming ---------------------------------------------------------------------
@@ -1951,9 +2361,37 @@ impl MainView {
     }
 
     pub fn select_recent(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        self.listed_mut().selected = Some(path);
+        self.listed_mut().select_only(path);
         self.leave_notice();
         cx.notify();
+    }
+
+    pub fn toggle_recent_mark(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.listed_mut().toggle_mark(path);
+        self.leave_notice();
+        cx.notify();
+    }
+
+    /// Extracts every multi-selected archive in the active Recent/Folder list to its own sibling folder.
+    pub fn extract_selected_archives_each(&mut self, cx: &mut Context<Self>) {
+        let archives = self.listed().selected_archives();
+        for archive in archives {
+            let Some(parent) = archive.parent() else {
+                continue;
+            };
+            let dest = parent.join(recent::archive_stem_for_language(
+                &archive,
+                &self.settings.language,
+            ));
+            let spec = JobSpec::Extract {
+                archive,
+                dest,
+                opts: self.settings.extract_options(None),
+                smart: false,
+                encoding: self.settings.forced_encoding().map(str::to_string),
+            };
+            self.submit(spec, cx);
+        }
     }
 
     pub fn sort_recent(&mut self, key: RecentSort, cx: &mut Context<Self>) {
@@ -2279,12 +2717,17 @@ impl MainView {
         .detach();
     }
 
+    pub(crate) fn submit_job(&mut self, spec: JobSpec, cx: &mut Context<Self>) -> TaskId {
+        self.submit(spec, cx)
+    }
+
     fn submit(&mut self, spec: JobSpec, cx: &mut Context<Self>) -> TaskId {
         let password_source = match &spec {
             JobSpec::Transform { archive, .. }
             | JobSpec::Extract { archive, .. }
             | JobSpec::Test { archive, .. }
-            | JobSpec::Edit { archive, .. } => Some(archive.clone()),
+            | JobSpec::Edit { archive, .. }
+            | JobSpec::HashEntry { archive, .. } => Some(archive.clone()),
             _ => None,
         };
         let id = self.tasks.submit(spec);
@@ -2308,6 +2751,7 @@ impl MainView {
         {
             player.stop();
         }
+        self.audio_progress = None;
         self.preview_request = self.preview_request.wrapping_add(1);
         self.pdf_preview_status = None;
         self.audio_preview_status = None;
@@ -2330,6 +2774,7 @@ impl MainView {
                 player.stop();
             }
             self.audio_playing = None;
+            self.audio_progress = None;
         } else {
             self.audio_generation = self.audio_generation.wrapping_add(1);
             let key = AudioKey {
@@ -2351,11 +2796,79 @@ impl MainView {
             if let Some(player) = &self.audio_player {
                 player.play(key.clone(), data);
                 self.audio_playing = Some(key);
+                self.audio_progress = None;
                 self.audio_preview_status = None;
                 self.ensure_polling(cx);
             }
         }
         cx.notify();
+    }
+
+    fn toggle_audio_pause(&mut self, cx: &mut Context<Self>) {
+        let Some(playing) = self.audio_playing.clone() else {
+            return;
+        };
+        let paused = self
+            .audio_progress
+            .as_ref()
+            .filter(|(k, _, _, _)| k == &playing)
+            .is_some_and(|(_, _, _, p)| *p);
+        if let Some(player) = &self.audio_player {
+            if paused {
+                player.resume();
+            } else {
+                player.pause();
+            }
+        }
+        if let Some((k, _, _, p)) = &mut self.audio_progress
+            && k == &playing
+        {
+            *p = !paused;
+        }
+        cx.notify();
+    }
+
+    /// Renders a specific 1-based page of the currently loaded PDF preview off the UI thread.
+    pub fn load_pdf_page(&mut self, page: usize, cx: &mut Context<Self>) {
+        let Some(pv) = self.preview.as_ref() else {
+            return;
+        };
+        let Some(pdf_bytes) = pv.pdf_bytes.clone() else {
+            return;
+        };
+        let total = pv.pdf_total_pages.max(1);
+        let page = page.clamp(1, total);
+        if page == pv.pdf_page {
+            return;
+        }
+        let archive = pv.archive.clone();
+        let path = pv.path.clone();
+        let request_id = self.preview_request;
+        let cancel = CancelToken::new();
+        self.preview_cancel = Some((request_id, cancel.clone()));
+        cx.spawn(async move |this, cx| {
+            let rendered = cx
+                .background_executor()
+                .spawn(async move { crate::pdf_preview::render_page(&pdf_bytes, page, &cancel) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.preview_request != request_id {
+                    return;
+                }
+                this.preview_cancel = None;
+                if let Ok(rendered) = rendered
+                    && let Some(pv) = &mut this.preview
+                    && pv.archive == archive
+                    && pv.path == path
+                {
+                    pv.image = Some(Arc::new(Image::from_bytes(ImageFormat::Png, rendered.png)));
+                    pv.pdf_page = rendered.page;
+                    pv.pdf_total_pages = rendered.total_pages;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     /// Reads bounded previews and renders PDFs in a resource-limited helper.
@@ -2456,11 +2969,19 @@ impl MainView {
                         if !data.starts_with(b"%PDF-") {
                             return Err(Error::UnknownFormat);
                         }
-                        crate::pdf_preview::render_first_page(&data, &cancel_bg)
+                        let raw_pdf = Arc::<[u8]>::from(data);
+                        let rendered = crate::pdf_preview::render_page(&raw_pdf, 1, &cancel_bg)?;
+                        Ok((
+                            rendered.png,
+                            Some((raw_pdf, rendered.page, rendered.total_pages)),
+                        ))
                     } else if audio_preview {
-                        Ok(data)
+                        Ok((data, None))
                     } else if video_preview {
-                        crate::video_preview::render_first_frame(&data, &cancel_bg)
+                        Ok((
+                            crate::video_preview::render_first_frame(&data, &cancel_bg)?,
+                            None,
+                        ))
                     } else {
                         if image_format.is_some()
                             && !crate::image_preview::dimensions_within_limit(&data)
@@ -2469,7 +2990,7 @@ impl MainView {
                                 "image dimensions exceed the preview limit".into(),
                             ));
                         }
-                        Ok(data)
+                        Ok((data, None))
                     }
                 })
                 .await;
@@ -2516,7 +3037,7 @@ impl MainView {
                     Err(_) => return,
                     Ok(_) => {}
                 }
-                let Ok(data) = data else { return };
+                let Ok((data, pdf_meta)) = data else { return };
                 let display_image_format = if pdf_preview || video_preview {
                     Some(rz_app::preview::ImageFormat::Png)
                 } else {
@@ -2539,6 +3060,10 @@ impl MainView {
                     };
                     (None, Some(text), None)
                 };
+                let (pdf_bytes, pdf_page, pdf_total_pages) = match pdf_meta {
+                    Some((bytes, page, total)) => (Some(bytes), page, total),
+                    None => (None, 0, 0),
+                };
                 this.pdf_preview_status = None;
                 this.audio_preview_status = None;
                 this.video_preview_status = None;
@@ -2548,6 +3073,9 @@ impl MainView {
                     image,
                     text,
                     audio,
+                    pdf_bytes,
+                    pdf_page,
+                    pdf_total_pages,
                 });
                 cx.notify();
             });
@@ -2564,15 +3092,25 @@ impl MainView {
             .unwrap_or_default();
         for event in audio_events {
             match event {
+                AudioEvent::Progress {
+                    key,
+                    elapsed,
+                    total,
+                    paused,
+                } if self.audio_playing.as_ref() == Some(&key) => {
+                    self.audio_progress = Some((key, elapsed, total, paused));
+                }
                 AudioEvent::Ended(key) if self.audio_playing.as_ref() == Some(&key) => {
                     self.audio_playing = None;
+                    self.audio_progress = None;
                 }
                 AudioEvent::Failed(key) if self.audio_playing.as_ref() == Some(&key) => {
                     self.audio_playing = None;
+                    self.audio_progress = None;
                     self.audio_preview_status =
                         Some((key.archive, key.path, AudioPreviewStatus::Unavailable));
                 }
-                AudioEvent::Ended(_) | AudioEvent::Failed(_) => {}
+                AudioEvent::Progress { .. } | AudioEvent::Ended(_) | AudioEvent::Failed(_) => {}
             }
         }
         self.task_view = self.tasks.snapshot();
@@ -2599,10 +3137,44 @@ impl MainView {
                         a.verified = verdict;
                     }
                 }
+                if let Some((pw_archive, new_pw)) = self.pending_password_changes.remove(&t.id)
+                    && t.state == TaskState::Done
+                    && let Some(a) = self.archives.iter_mut().find(|a| a.path == pw_archive)
+                {
+                    a.password = new_pw;
+                }
                 if let Some(path) = self.edits.remove(&t.id)
                     && t.state == TaskState::Done
                 {
                     self.reload_archive(path, cx);
+                }
+                if let Some(sources) = self.trash_sources_after_compress.remove(&t.id)
+                    && t.state == TaskState::Done
+                {
+                    cx.spawn(async move |this, cx| {
+                        let ok = cx
+                            .background_executor()
+                            .spawn(async move {
+                                for src in sources {
+                                    rz_services::move_to_trash(&src)?;
+                                }
+                                Ok::<_, String>(())
+                            })
+                            .await;
+                        let _ = this.update(cx, |this, cx| match ok {
+                            Ok(()) => this.say(
+                                Notice::Info(this.tool_text("compress_trashed_sources").into()),
+                                cx,
+                            ),
+                            Err(e) => this.say(
+                                Notice::Error(
+                                    this.tool_text("trash_failed").replace("{error}", &e),
+                                ),
+                                cx,
+                            ),
+                        });
+                    })
+                    .detach();
                 }
             }
             match (&t.state, &t.error, &t.summary) {
@@ -2695,7 +3267,7 @@ impl MainView {
                             self.submit(job, cx);
                         } else {
                             self.overlay = Some(Overlay::DuplicatePrompt {
-                                job,
+                                job: Box::new(job),
                                 groups: s.duplicates.clone(),
                                 scan_incomplete: false,
                             });
@@ -2732,7 +3304,7 @@ impl MainView {
                 {
                     if let Some(job) = self.duplicate_scans.remove(&t.id) {
                         self.overlay = Some(Overlay::DuplicatePrompt {
-                            job,
+                            job: Box::new(job),
                             groups: Vec::new(),
                             scan_incomplete: true,
                         });
@@ -2892,6 +3464,9 @@ impl MainView {
         if let Some(path) = self.edits.remove(&id) {
             self.edits.insert(new, path);
         }
+        if let Some(pw_change) = self.pending_password_changes.remove(&id) {
+            self.pending_password_changes.insert(new, pw_change);
+        }
         if let Some(path) = self.tests.remove(&id) {
             self.tests.insert(new, path);
         }
@@ -2908,6 +3483,7 @@ impl MainView {
             JobSpec::Hash {
                 file: path,
                 algorithms: vec![
+                    rz_app::hash::HashAlgorithm::Crc32,
                     rz_app::hash::HashAlgorithm::Sha256,
                     rz_app::hash::HashAlgorithm::Blake3,
                 ],
@@ -2984,6 +3560,10 @@ impl MainView {
         } else {
             stem
         };
+        let output_dir = sources[0]
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."));
         let name = cx.new(|cx| InputState::new(window, cx).default_value(stem));
         let password = cx.new(|cx| {
             InputState::new(window, cx)
@@ -2993,26 +3573,162 @@ impl MainView {
         let volume_size = cx.new(|cx| InputState::new(window, cx));
         let dictionary_size = cx.new(|cx| InputState::new(window, cx));
         let solid_block_size = cx.new(|cx| InputState::new(window, cx));
-        let format = match self.settings.default_format.as_str() {
-            "7z" => Format::SevenZ,
-            "tar.zst" => Format::TarZst,
-            "tar.xz" => Format::TarXz,
-            "tar.gz" => Format::TarGz,
-            "tar.bz2" => Format::TarBz2,
-            "tar.lz4" => Format::TarLz4,
-            _ => Format::Zip,
+        let exclude_patterns = cx.new(|cx| InputState::new(window, cx));
+        let comment = cx.new(|cx| InputState::new(window, cx));
+        let mut format = Format::from_extension(&self.settings.default_format);
+        if format.is_single_file() && !(sources.len() == 1 && sources[0].is_file()) {
+            format = Format::Zip;
+        }
+        let preset = match self.settings.default_level {
+            0..=2 => Preset::Fast,
+            8..=9 => Preset::Smallest,
+            _ => Preset::Balanced,
         };
-        self.overlay = Some(Overlay::Compress(CompressForm {
+        let form = CompressForm {
             sources,
+            output_dir,
             name,
             password,
             volume_size,
             dictionary_size,
             solid_block_size,
+            exclude_patterns,
+            comment,
             format,
-            preset: Preset::Balanced,
-        }));
+            preset,
+            method: CompressionMethodChoice::Auto,
+            threads: self.settings.threads,
+            encrypt_headers: true,
+            scan_duplicates: self.settings.scan_duplicates,
+            delete_sources_after_verify: false,
+            show_advanced: false,
+            estimated: None,
+        };
+        self.overlay = Some(Overlay::Compress(Box::new(form)));
+        self.refresh_compress_estimate(cx);
         cx.notify();
+    }
+
+    fn refresh_compress_estimate(&mut self, cx: &mut Context<Self>) {
+        let sources = match &self.overlay {
+            Some(Overlay::Compress(f)) => f.sources.clone(),
+            _ => return,
+        };
+        self.compress_estimate_gen = self.compress_estimate_gen.wrapping_add(1);
+        let gen_now = self.compress_estimate_gen;
+        cx.spawn(async move |this, cx| {
+            let stats = cx
+                .background_executor()
+                .spawn(async move {
+                    let mut files = 0u64;
+                    let mut bytes = 0u64;
+                    let mut stack: Vec<(PathBuf, usize)> =
+                        sources.into_iter().map(|p| (p, 0)).collect();
+                    let mut visited = 0usize;
+                    while let Some((path, depth)) = stack.pop() {
+                        if visited >= 50_000 {
+                            break;
+                        }
+                        visited += 1;
+                        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                            continue;
+                        };
+                        if meta.is_file() {
+                            files = files.saturating_add(1);
+                            bytes = bytes.saturating_add(meta.len());
+                        } else if meta.is_dir()
+                            && depth < 32
+                            && let Ok(entries) = std::fs::read_dir(&path)
+                        {
+                            for entry in entries.flatten() {
+                                stack.push((entry.path(), depth + 1));
+                            }
+                        }
+                    }
+                    (files, bytes)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.compress_estimate_gen != gen_now {
+                    return;
+                }
+                if let Some(Overlay::Compress(f)) = &mut this.overlay {
+                    f.estimated = Some(stats);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn pick_compress_output_dir(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(self.tool_text("compress_output_dir").into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await
+                && let Some(dir) = paths.into_iter().next()
+            {
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(Overlay::Compress(f)) = &mut this.overlay {
+                        f.output_dir = dir;
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn compress_add_sources(
+        &mut self,
+        directories: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: !directories,
+            directories,
+            multiple: true,
+            prompt: Some(self.tool_text("dialog_choose_sources").into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await {
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(Overlay::Compress(f)) = &mut this.overlay {
+                        for p in paths {
+                            if !f.sources.contains(&p) {
+                                f.sources.push(p);
+                            }
+                        }
+                        if f.format.is_single_file()
+                            && !(f.sources.len() == 1 && f.sources[0].is_file())
+                        {
+                            f.format = Format::Zip;
+                        }
+                        f.estimated = None;
+                    }
+                    this.refresh_compress_estimate(cx);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn remove_compress_source(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some(Overlay::Compress(f)) = &mut self.overlay
+            && f.sources.len() > 1
+            && index < f.sources.len()
+        {
+            f.sources.remove(index);
+            f.estimated = None;
+            self.refresh_compress_estimate(cx);
+            cx.notify();
+        }
     }
 
     pub fn set_format(&mut self, format: Format, cx: &mut Context<Self>) {
@@ -3020,6 +3736,9 @@ impl MainView {
             f.format = format;
             if f.preset == Preset::EmailShare && !format.supports_volumes() {
                 f.preset = Preset::Balanced;
+            }
+            if !matches!(format, Format::Zip | Format::SevenZ) {
+                f.method = CompressionMethodChoice::Auto;
             }
         }
         cx.notify();
@@ -3037,11 +3756,16 @@ impl MainView {
         let Some(Overlay::Compress(f)) = &self.overlay else {
             return;
         };
+        if f.sources.is_empty() {
+            return;
+        }
         let name = f.name.read(cx).value().trim().to_string();
         let pw = f.password.read(cx).value().to_string();
         let volume_text = f.volume_size.read(cx).value().trim().to_string();
         let dictionary_text = f.dictionary_size.read(cx).value().trim().to_string();
         let solid_text = f.solid_block_size.read(cx).value().trim().to_string();
+        let exclude_raw = f.exclude_patterns.read(cx).value().to_string();
+        let comment_raw = f.comment.read(cx).value().trim().to_string();
         if name.is_empty() || name.contains(['/', '\\', ':']) || name.starts_with('.') {
             self.say(
                 Notice::Error(self.tool_text("compress_name_invalid").into()),
@@ -3104,12 +3828,17 @@ impl MainView {
         } else {
             (None, None)
         };
-        let dir = f.sources[0]
-            .parent()
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| PathBuf::from("."));
+        let output_name = if f.format.is_single_file() {
+            let src_name = f.sources[0]
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| name.clone());
+            format!("{src_name}.{}", f.format.extension())
+        } else {
+            format!("{name}.{}", f.format.extension())
+        };
         // A name that is taken gets a number instead of failing.
-        let output = rz_engine::unused_path(&dir.join(format!("{name}.{}", f.format.extension())));
+        let output = rz_engine::unused_path(&f.output_dir.join(output_name));
         let Some(format) = OutputFormat::from_path(&output) else {
             self.say(
                 Notice::Error(self.tool_text("compress_format_unknown").into()),
@@ -3118,7 +3847,16 @@ impl MainView {
             return;
         };
         let password = (f.format.supports_password() && !pw.is_empty()).then_some(pw);
+        let exclude_patterns: Vec<String> = exclude_raw
+            .split([',', ';', '\n'])
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let archive_comment =
+            (f.format == Format::Zip && !comment_raw.is_empty()).then_some(comment_raw);
         let sources = f.sources.clone();
+        let scan_duplicates = f.scan_duplicates;
+        let trash_sources = f.delete_sources_after_verify;
         let spec = JobSpec::Compress {
             sources: sources.clone(),
             output,
@@ -3126,28 +3864,55 @@ impl MainView {
             opts: CreateOptions {
                 level: f.preset.level(),
                 password,
-                threads: self.settings.threads,
+                threads: f.threads,
                 volume_size,
                 dictionary_size,
                 solid_block_size,
                 portable: f.preset == Preset::Portable,
+                symlink_policy: self.settings.symlink_policy.into(),
+                method: f.method,
+                encrypt_headers: f.encrypt_headers,
+                archive_comment,
+                exclude_patterns,
+                verify_after_create: trash_sources,
+                delete_sources_after_verify: false,
                 ..CreateOptions::default()
             },
         };
+        if trash_sources {
+            self.overlay = Some(Overlay::ConfirmDeleteSources {
+                job: Box::new(spec),
+                sources,
+            });
+            cx.notify();
+            return;
+        }
         self.overlay = None;
-        let scan_id = self.tasks.submit(JobSpec::ScanDuplicates { sources });
-        self.duplicate_scans.insert(scan_id, spec);
-        self.notice = None;
-        self.refresh_tasks(cx);
-        self.ensure_polling(cx);
-        cx.notify();
+        if scan_duplicates {
+            let scan_id = self.tasks.submit(JobSpec::ScanDuplicates { sources });
+            self.duplicate_scans.insert(scan_id, spec);
+            self.notice = None;
+            self.refresh_tasks(cx);
+            self.ensure_polling(cx);
+            cx.notify();
+        } else {
+            self.submit(spec, cx);
+        }
+    }
+
+    pub fn confirm_compress_delete_sources(&mut self, cx: &mut Context<Self>) {
+        let Some(Overlay::ConfirmDeleteSources { job, sources }) = self.overlay.take() else {
+            return;
+        };
+        let id = self.submit(*job, cx);
+        self.trash_sources_after_compress.insert(id, sources);
     }
 
     pub fn continue_duplicate_compression(&mut self, cx: &mut Context<Self>) {
         let Some(Overlay::DuplicatePrompt { job, .. }) = self.overlay.take() else {
             return;
         };
-        self.submit(job, cx);
+        self.submit(*job, cx);
     }
 
     pub fn cancel_duplicate_compression(&mut self, cx: &mut Context<Self>) {
@@ -3320,10 +4085,32 @@ impl Render for MainView {
             .on_action(cx.listener(|this, _: &RowAddHere, window, cx| {
                 this.add_into_picked_folder(window, cx);
             }))
+            .on_action(cx.listener(|this, _: &RowMkdir, window, cx| {
+                this.ask_mkdir(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &RowMove, window, cx| {
+                this.ask_move_entries(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &RowHashEntry, window, cx| {
+                this.hash_selected_entry(window, cx);
+            }))
             .on_action(cx.listener(|this, _: &RowRename, window, cx| {
                 this.ask_rename_entry(window, cx);
             }))
             .on_action(cx.listener(|this, _: &RowDelete, _, cx| this.ask_delete(cx)))
+            .on_action(cx.listener(|this, _: &EditArchiveComment, window, cx| {
+                this.ask_archive_comment(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ChangeArchivePassword, window, cx| {
+                this.ask_change_password(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleTree, _, cx| {
+                this.show_tree = !this.show_tree;
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &OpenQuickPreview, _, cx| {
+                this.open_quick_preview(cx);
+            }))
             .on_action(cx.listener(|this, _: &SelectAllRows, _, cx| this.select_all_rows(cx)))
             .on_action(cx.listener(|this, _: &BlankAdd, window, cx| {
                 this.pick_files_to_add(window, cx);
@@ -3534,6 +4321,17 @@ impl MainView {
             .map(|(index, archive)| (index, duplicate_short_name(&archive.path)))
             .collect();
         let compare_view = cx.entity().downgrade();
+        let compare_pick_label = self.tool_text("compare_pick_file").to_string();
+        let more_view = cx.entity().downgrade();
+        let is_zip = self.current().is_some_and(|a| a.format == "zip");
+        let supports_pw = self
+            .current()
+            .is_some_and(|a| matches!(a.format.as_str(), "zip" | "7z"));
+        let label_mkdir = self.tool_text("action_new_folder").to_string();
+        let label_move = self.tool_text("action_move_to").to_string();
+        let label_comment = self.tool_text("action_archive_comment").to_string();
+        let label_change_pw = self.tool_text("action_change_password").to_string();
+        let label_hash_entry = self.tool_text("action_hash_entry").to_string();
         h_flex()
             .id("toolbar")
             .h(px(46.))
@@ -3587,7 +4385,7 @@ impl MainView {
                     .icon(IconName::ArrowRight)
                     .tooltip(self.tool_text("compare_archives"))
                     .accessibility_label(self.tool_text("compare_archives"))
-                    .disabled(compare_targets.is_empty())
+                    .disabled(!has)
                     .dropdown_menu(move |mut menu, _, _| {
                         for (index, name) in compare_targets.iter().cloned() {
                             let view = compare_view.clone();
@@ -3598,7 +4396,17 @@ impl MainView {
                                     });
                                 }));
                         }
-                        menu
+                        if !compare_targets.is_empty() {
+                            menu = menu.separator();
+                        }
+                        let pick_view = compare_view.clone();
+                        menu.item(PopupMenuItem::new(compare_pick_label.clone()).on_click(
+                            move |_, window, app| {
+                                let _ = pick_view.update(app, |this, cx| {
+                                    this.pick_compare_archive(window, cx);
+                                });
+                            },
+                        ))
                     }),
             )
             .child(
@@ -3620,7 +4428,81 @@ impl MainView {
                     .when(!editable, |b| b.tooltip(read_only))
                     .on_click(cx.listener(|this, _, _, cx| this.ask_delete(cx))),
             )
+            .child(
+                Button::new("archive-more")
+                    .ghost()
+                    .label(self.tool_text("toolbar_more"))
+                    .dropdown_caret(true)
+                    .disabled(!has)
+                    .dropdown_menu(move |mut menu, _, _| {
+                        let v_mkdir = more_view.clone();
+                        menu = menu.item(
+                            PopupMenuItem::new(label_mkdir.clone())
+                                .disabled(!editable)
+                                .on_click(move |_, window, app| {
+                                    let _ = v_mkdir.update(app, |this, cx| {
+                                        this.ask_mkdir(window, cx);
+                                    });
+                                }),
+                        );
+                        let v_move = more_view.clone();
+                        menu = menu.item(
+                            PopupMenuItem::new(label_move.clone())
+                                .disabled(!editable || !has_sel)
+                                .on_click(move |_, window, app| {
+                                    let _ = v_move.update(app, |this, cx| {
+                                        this.ask_move_entries(window, cx);
+                                    });
+                                }),
+                        );
+                        menu = menu.separator();
+                        let v_comment = more_view.clone();
+                        menu = menu.item(
+                            PopupMenuItem::new(label_comment.clone())
+                                .disabled(!is_zip)
+                                .on_click(move |_, window, app| {
+                                    let _ = v_comment.update(app, |this, cx| {
+                                        this.ask_archive_comment(window, cx);
+                                    });
+                                }),
+                        );
+                        let v_pw = more_view.clone();
+                        menu = menu.item(
+                            PopupMenuItem::new(label_change_pw.clone())
+                                .disabled(!supports_pw)
+                                .on_click(move |_, window, app| {
+                                    let _ = v_pw.update(app, |this, cx| {
+                                        this.ask_change_password(window, cx);
+                                    });
+                                }),
+                        );
+                        menu = menu.separator();
+                        let v_hash = more_view.clone();
+                        menu.item(
+                            PopupMenuItem::new(label_hash_entry.clone())
+                                .disabled(!can_preview)
+                                .on_click(move |_, window, app| {
+                                    let _ = v_hash.update(app, |this, cx| {
+                                        this.hash_selected_entry(window, cx);
+                                    });
+                                }),
+                        )
+                    }),
+            )
             .child(div().w(px(1.)).h(px(16.)).mx_1p5().bg(p.line))
+            .child(
+                Button::new("toggle-tree")
+                    .ghost()
+                    .icon(IconName::Folder)
+                    .tooltip(self.tool_text("toolbar_tree"))
+                    .accessibility_label(self.tool_text("toolbar_tree"))
+                    .when(self.show_tree, |b| b.bg(p.accent_soft).text_color(p.accent))
+                    .disabled(!has)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.show_tree = !this.show_tree;
+                        cx.notify();
+                    })),
+            )
             .child(
                 Button::new("preview")
                     .ghost()
@@ -3656,13 +4538,22 @@ impl MainView {
         let current = crate::text::language_choice_for(&configured);
         let is_auto = configured.eq_ignore_ascii_case("auto");
         let auto_label = self.tool_text("language_auto").to_string();
+        let displayed_language = if is_auto {
+            auto_label.clone()
+        } else {
+            current.native_name.to_string()
+        };
         let view = cx.entity().downgrade();
         Button::new(id)
-            .ghost()
             .small()
             .icon(IconName::Globe)
-            .when(show_name, |button| button.label(current.native_name))
-            .when(!show_name, |button| button.label(current.short))
+            .when(show_name, |button| {
+                button
+                    .outline()
+                    .dropdown_caret(true)
+                    .label(displayed_language)
+            })
+            .when(!show_name, |button| button.ghost().label(current.short))
             .tooltip(self.tool_text("language"))
             .accessibility_label(self.tool_text("language"))
             .dropdown_menu(move |mut menu, _, _| {
@@ -3884,7 +4775,15 @@ impl MainView {
                 d.child(self.render_history_page(cx))
             })
             .when(self.page == Page::Archive, |d| {
-                d.child(
+                d.when(
+                    self.show_tree
+                        && width >= px(720.)
+                        && self
+                            .current()
+                            .is_some_and(|a| !a.tree.directories().is_empty()),
+                    |d| d.child(self.render_folder_tree(cx)),
+                )
+                .child(
                     v_flex()
                         .flex_1()
                         .min_w_0()
@@ -3921,7 +4820,13 @@ impl MainView {
                                 }))
                                 .on_mouse_up(
                                     MouseButton::Left,
-                                    cx.listener(|this, _, _, cx| this.end_marquee(cx)),
+                                    cx.listener(|this, _, _, cx| {
+                                        if this.marquee.is_some() {
+                                            this.end_marquee(cx);
+                                        } else {
+                                            this.sync_external_drag(cx);
+                                        }
+                                    }),
                                 )
                                 .on_mouse_up_out(
                                     MouseButton::Left,
@@ -4083,7 +4988,8 @@ impl MainView {
             .iter()
             .enumerate()
             .map(|(ix, item)| {
-                let on = list.selected.as_ref() == Some(&item.path);
+                let on =
+                    list.selected.as_ref() == Some(&item.path) || list.marked.contains(&item.path);
                 let open = self.archives.iter().any(|a| a.path == item.path);
                 let (single, double) = (item.path.clone(), item.path.clone());
                 let is_dir = item.is_dir;
@@ -4099,9 +5005,13 @@ impl MainView {
                     .when(on, |d| d.bg(p.accent_soft))
                     .when(!on, |d| d.hover(|d| d.bg(p.hover)))
                     .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
-                        this.select_recent(single.clone(), cx);
-                        if ev.click_count() >= 2 {
-                            this.open_listed(double.clone(), is_dir, window, cx);
+                        if ev.modifiers().secondary() {
+                            this.toggle_recent_mark(single.clone(), cx);
+                        } else {
+                            this.select_recent(single.clone(), cx);
+                            if ev.click_count() >= 2 {
+                                this.open_listed(double.clone(), is_dir, window, cx);
+                            }
                         }
                     }))
                     .child(
@@ -4237,6 +5147,31 @@ impl MainView {
             .border_b_1()
             .border_color(p.line);
         let divider = || div().w(px(1.)).h(px(16.)).mx_1p5().bg(p.line);
+        let multi_archives = self.recent.selected_archives();
+        if multi_archives.len() >= 2 {
+            return bar
+                .child(
+                    Button::new("recent-extract-each")
+                        .primary()
+                        .icon(gpui_kit::assets::IconName::ArrowDownToLine)
+                        .label(
+                            self.tool_text("action_extract_each")
+                                .replace("{count}", &multi_archives.len().to_string()),
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.extract_selected_archives_each(cx);
+                        })),
+                )
+                .child(divider())
+                .child(
+                    Button::new("recent-clear")
+                        .ghost()
+                        .icon(IconName::Delete)
+                        .label(self.tool_text("recent_clear"))
+                        .disabled(self.settings.recent.is_empty())
+                        .on_click(cx.listener(|this, _, _, cx| this.clear_recent(cx))),
+                );
+        }
         let Some(item) = self.recent.selected_item() else {
             // Nothing picked: the list itself is what there is to work with.
             return bar
@@ -4361,6 +5296,33 @@ impl MainView {
             .items_center()
             .border_color(p.line);
         let divider = || div().w(px(1.)).h(px(16.)).mx_1p5().bg(p.line);
+        let multi_archives = self.files.selected_archives();
+        if multi_archives.len() >= 2 {
+            return bar
+                .child(
+                    Button::new("folder-extract-each")
+                        .primary()
+                        .icon(gpui_kit::assets::IconName::ArrowDownToLine)
+                        .label(
+                            self.tool_text("action_extract_each")
+                                .replace("{count}", &multi_archives.len().to_string()),
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.extract_selected_archives_each(cx);
+                        })),
+                )
+                .child(
+                    Button::new("folder-compress-batch")
+                        .ghost()
+                        .icon(IconName::Plus)
+                        .label(self.tool_text("action_compress"))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            let selected: Vec<PathBuf> =
+                                this.files.marked.iter().cloned().collect();
+                            this.open_compress(selected, window, cx);
+                        })),
+                );
+        }
         let Some(item) = self.files.selected_item() else {
             return bar
                 .child(
@@ -4750,6 +5712,78 @@ impl MainView {
             )
     }
 
+    fn render_folder_tree(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = palette(cx);
+        let Some(a) = self.current() else {
+            return div().into_any_element();
+        };
+        let dirs = a.tree.directories();
+        let cwd = a.cwd.clone();
+        v_flex()
+            .id("folder-tree")
+            .w(px(184.))
+            .flex_none()
+            .min_h_0()
+            .overflow_y_scroll()
+            .p_2()
+            .gap_0p5()
+            .bg(p.panel)
+            .border_r_1()
+            .border_color(p.line)
+            .child(
+                div()
+                    .px_2()
+                    .pb_1()
+                    .text_size(px(11.))
+                    .text_color(p.fg3)
+                    .child(self.tool_text("toolbar_tree")),
+            )
+            .child(
+                h_flex()
+                    .id("tree-root")
+                    .h(px(28.))
+                    .px_2()
+                    .gap_1p5()
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .text_size(px(12.))
+                    .text_color(if cwd.is_empty() { p.accent } else { p.fg })
+                    .when(cwd.is_empty(), |d| d.bg(p.accent_soft))
+                    .when(!cwd.is_empty(), |d| d.hover(|d| d.bg(p.hover)))
+                    .child(Icon::new(IconName::FolderOpen).size_3())
+                    .child(self.tool_text("tree_root"))
+                    .on_click(cx.listener(|this, _, _, cx| this.navigate("", cx))),
+            )
+            .children(dirs.into_iter().take(400).enumerate().map(|(ix, dir)| {
+                let depth = dir.matches('/').count() + 1;
+                let name = dir.rsplit('/').next().unwrap_or(&dir).to_string();
+                let active = cwd == dir;
+                let indent = px((8 + depth.min(6) * 12) as f32);
+                h_flex()
+                    .id(("tree-dir", ix))
+                    .h(px(26.))
+                    .pl(indent)
+                    .pr_2()
+                    .gap_1p5()
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .text_size(px(12.))
+                    .text_color(if active { p.accent } else { p.fg2 })
+                    .when(active, |d| d.bg(p.accent_soft))
+                    .when(!active, |d| d.hover(|d| d.bg(p.hover)))
+                    .child(Icon::new(IconName::Folder).size_3())
+                    .child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .child(name),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| this.navigate(&dir, cx)))
+            }))
+            .into_any_element()
+    }
+
     fn render_breadcrumbs(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
         let Some(a) = self.current() else {
@@ -4886,111 +5920,253 @@ impl MainView {
                     .audio_playing
                     .as_ref()
                     .is_some_and(|playing| playing.archive == a.path && playing.path == row.path);
+                let audio_state = self.audio_progress.as_ref().and_then(|(k, e, t, paused)| {
+                    (k.archive == a.path && k.path == row.path).then_some((*e, *t, *paused))
+                });
+                let pdf_pages = self
+                    .preview
+                    .as_ref()
+                    .filter(|pv| {
+                        pv.archive == a.path && pv.path == row.path && pv.pdf_total_pages > 1
+                    })
+                    .map(|pv| (pv.pdf_page, pv.pdf_total_pages));
+                let can_expand = picture.is_some() || text_preview.is_some();
                 let (tile_bg, tile_fg) = crate::rows::badge_colors(&row, cx);
+                let fmt_mmss = |d: Duration| -> String {
+                    let s = d.as_secs();
+                    format!("{:02}:{:02}", s / 60, s % 60)
+                };
                 v_flex()
                     .gap_4()
                     // The picture itself for images, otherwise a tile in the file type's colour.
                     .child(
-                        div()
-                            .id("preview")
-                            .h(px(140.))
-                            .w_full()
-                            .rounded(px(12.))
-                            .overflow_hidden()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .bg(tile_bg)
-                            .when_some(picture, |d, image| {
-                                d.child(img(image).max_w_full().max_h_full())
-                            })
-                            .when_some(text_preview, |d, text| {
+                        v_flex()
+                            .gap_1p5()
+                            .child(
+                                div()
+                                    .id("preview")
+                                    .h(px(140.))
+                                    .w_full()
+                                    .rounded(px(12.))
+                                    .overflow_hidden()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .bg(tile_bg)
+                                    .when(can_expand, |d| {
+                                        d.cursor_pointer().on_click(cx.listener(
+                                            |this, _, _, cx| {
+                                                this.open_quick_preview(cx);
+                                            },
+                                        ))
+                                    })
+                                    .when_some(picture, |d, image| {
+                                        d.child(img(image).max_w_full().max_h_full())
+                                    })
+                                    .when_some(text_preview, |d, text| {
+                                        d.child(
+                                            div()
+                                                .id("preview-text-content")
+                                                .w_full()
+                                                .h_full()
+                                                .overflow_y_scroll()
+                                                .p_2()
+                                                .text_left()
+                                                .text_size(px(11.))
+                                                .line_height(px(15.))
+                                                .font_family(cx.theme().mono_font_family.clone())
+                                                .text_color(p.fg)
+                                                .child(text),
+                                        )
+                                    })
+                                    .when_some(pdf_status, |d, status| {
+                                        let label = match status {
+                                            PdfPreviewStatus::Loading => "detail_pdf_rendering",
+                                            PdfPreviewStatus::Unavailable => {
+                                                "detail_pdf_unavailable"
+                                            }
+                                        };
+                                        d.child(
+                                            div()
+                                                .px_3()
+                                                .text_size(px(11.))
+                                                .text_color(p.fg3)
+                                                .text_center()
+                                                .child(self.tool_text(label)),
+                                        )
+                                    })
+                                    .when_some(audio_preview, |d, _| {
+                                        let (elapsed, total, paused) = audio_state.unwrap_or((
+                                            Duration::ZERO,
+                                            Duration::ZERO,
+                                            false,
+                                        ));
+                                        let pct = if total.as_millis() > 0 {
+                                            (elapsed.as_millis() as f32 * 100.0
+                                                / total.as_millis() as f32)
+                                                .clamp(0.0, 100.0)
+                                        } else {
+                                            0.0
+                                        };
+                                        d.child(
+                                            v_flex()
+                                                .w_full()
+                                                .px_3()
+                                                .gap_2()
+                                                .items_center()
+                                                .child(
+                                                    h_flex()
+                                                        .gap_1()
+                                                        .child(
+                                                            Button::new("audio-toggle")
+                                                                .ghost()
+                                                                .small()
+                                                                .label(self.tool_text(
+                                                                    if audio_is_playing {
+                                                                        "audio_stop"
+                                                                    } else {
+                                                                        "audio_play"
+                                                                    },
+                                                                ))
+                                                                .accessibility_label(
+                                                                    self.tool_text(
+                                                                        if audio_is_playing {
+                                                                            "audio_stop"
+                                                                        } else {
+                                                                            "audio_play"
+                                                                        },
+                                                                    ),
+                                                                )
+                                                                .on_click(cx.listener(
+                                                                    |this, _, _, cx| {
+                                                                        this.toggle_audio_preview(
+                                                                            cx,
+                                                                        )
+                                                                    },
+                                                                )),
+                                                        )
+                                                        .when(audio_is_playing, |row| {
+                                                            row.child(
+                                                                Button::new("audio-pause")
+                                                                    .outline()
+                                                                    .small()
+                                                                    .label(self.tool_text(
+                                                                        if paused {
+                                                                            "audio_resume"
+                                                                        } else {
+                                                                            "audio_pause"
+                                                                        },
+                                                                    ))
+                                                                    .on_click(cx.listener(
+                                                                        |this, _, _, cx| {
+                                                                            this.toggle_audio_pause(
+                                                                                cx,
+                                                                            )
+                                                                        },
+                                                                    )),
+                                                            )
+                                                        }),
+                                                )
+                                                .when(audio_is_playing, |box_el| {
+                                                    box_el
+                                                        .child(
+                                                            Progress::new("audio-progress")
+                                                                .value(pct),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .text_size(px(11.))
+                                                                .font_family(
+                                                                    cx.theme()
+                                                                        .mono_font_family
+                                                                        .clone(),
+                                                                )
+                                                                .text_color(p.fg2)
+                                                                .child(format!(
+                                                                    "{} / {}",
+                                                                    fmt_mmss(elapsed),
+                                                                    fmt_mmss(total)
+                                                                )),
+                                                        )
+                                                }),
+                                        )
+                                    })
+                                    .when_some(audio_status, |d, status| {
+                                        let label = match status {
+                                            AudioPreviewStatus::Loading => "detail_audio_loading",
+                                            AudioPreviewStatus::Unavailable => {
+                                                "detail_audio_unavailable"
+                                            }
+                                        };
+                                        d.child(
+                                            div()
+                                                .px_3()
+                                                .text_size(px(11.))
+                                                .text_color(p.fg3)
+                                                .text_center()
+                                                .child(self.tool_text(label)),
+                                        )
+                                    })
+                                    .when_some(video_status, |d, status| {
+                                        let label = match status {
+                                            VideoPreviewStatus::Loading => "detail_video_rendering",
+                                            VideoPreviewStatus::Unavailable => {
+                                                "detail_video_unavailable"
+                                            }
+                                        };
+                                        d.child(
+                                            div()
+                                                .px_3()
+                                                .text_size(px(11.))
+                                                .text_color(p.fg3)
+                                                .text_center()
+                                                .child(self.tool_text(label)),
+                                        )
+                                    })
+                                    .when(
+                                        self.preview_is_missing(&row) && pdf_status.is_none(),
+                                        |d| {
+                                            d.child(
+                                                div()
+                                                    .size(px(56.))
+                                                    .rounded(px(14.))
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .bg(p.win)
+                                                    .text_color(tile_fg)
+                                                    .text_size(px(15.))
+                                                    .child(rz_app::browse::badge_label(
+                                                        &row.name, row.kind,
+                                                    )),
+                                            )
+                                        },
+                                    ),
+                            )
+                            .when(can_expand, |d| {
                                 d.child(
-                                    div()
-                                        .id("preview-text-content")
-                                        .w_full()
-                                        .h_full()
-                                        .overflow_y_scroll()
-                                        .p_2()
-                                        .text_left()
-                                        .text_size(px(11.))
-                                        .line_height(px(15.))
-                                        .font_family(cx.theme().mono_font_family.clone())
-                                        .text_color(p.fg)
-                                        .child(text),
-                                )
-                            })
-                            .when_some(pdf_status, |d, status| {
-                                let label = match status {
-                                    PdfPreviewStatus::Loading => "detail_pdf_rendering",
-                                    PdfPreviewStatus::Unavailable => "detail_pdf_unavailable",
-                                };
-                                d.child(
-                                    div()
-                                        .px_3()
-                                        .text_size(px(11.))
-                                        .text_color(p.fg3)
-                                        .text_center()
-                                        .child(self.tool_text(label)),
-                                )
-                            })
-                            .when_some(audio_preview, |d, _| {
-                                let label = if audio_is_playing {
-                                    "audio_stop"
-                                } else {
-                                    "audio_play"
-                                };
-                                d.child(
-                                    Button::new("audio-toggle")
-                                        .ghost()
-                                        .small()
-                                        .label(self.tool_text(label))
-                                        .accessibility_label(self.tool_text(label))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.toggle_audio_preview(cx)
-                                        })),
-                                )
-                            })
-                            .when_some(audio_status, |d, status| {
-                                let label = match status {
-                                    AudioPreviewStatus::Loading => "detail_audio_loading",
-                                    AudioPreviewStatus::Unavailable => "detail_audio_unavailable",
-                                };
-                                d.child(
-                                    div()
-                                        .px_3()
-                                        .text_size(px(11.))
-                                        .text_color(p.fg3)
-                                        .text_center()
-                                        .child(self.tool_text(label)),
-                                )
-                            })
-                            .when_some(video_status, |d, status| {
-                                let label = match status {
-                                    VideoPreviewStatus::Loading => "detail_video_rendering",
-                                    VideoPreviewStatus::Unavailable => "detail_video_unavailable",
-                                };
-                                d.child(
-                                    div()
-                                        .px_3()
-                                        .text_size(px(11.))
-                                        .text_color(p.fg3)
-                                        .text_center()
-                                        .child(self.tool_text(label)),
-                                )
-                            })
-                            .when(self.preview_is_missing(&row) && pdf_status.is_none(), |d| {
-                                d.child(
-                                    div()
-                                        .size(px(56.))
-                                        .rounded(px(14.))
-                                        .flex()
+                                    h_flex()
+                                        .justify_between()
                                         .items_center()
-                                        .justify_center()
-                                        .bg(p.win)
-                                        .text_color(tile_fg)
-                                        .text_size(px(15.))
-                                        .child(rz_app::browse::badge_label(&row.name, row.kind)),
+                                        .when_some(pdf_pages, |bar, (page, total)| {
+                                            bar.child(
+                                                div().text_size(px(11.)).text_color(p.fg3).child(
+                                                    self.tool_text("preview_page")
+                                                        .replace("{page}", &page.to_string())
+                                                        .replace("{total}", &total.to_string()),
+                                                ),
+                                            )
+                                        })
+                                        .child(
+                                            Button::new("preview-expand")
+                                                .ghost()
+                                                .xsmall()
+                                                .icon(IconName::Eye)
+                                                .label(self.tool_text("preview_expand"))
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.open_quick_preview(cx);
+                                                })),
+                                        ),
                                 )
                             }),
                     )
@@ -5028,6 +6204,15 @@ impl MainView {
                                     .filter(|_| row.kind != RowKind::Dir),
                                 |d, r| d.child(kv(self.tool_text("detail_saved"), r)),
                             )
+                            .when_some(row.method.clone(), |d, method| {
+                                d.child(kv(self.tool_text("detail_method"), method))
+                            })
+                            .when_some(row.crc32, |d, crc| {
+                                d.child(kv(self.tool_text("detail_crc32"), format!("{crc:08X}")))
+                            })
+                            .when_some(row.link_target.clone(), |d, target| {
+                                d.child(kv(self.tool_text("detail_link_target"), target))
+                            })
                             .when_some(row.modified, |d, t| {
                                 d.child(kv(self.tool_text("detail_modified"), crate::local_time(t)))
                             })
@@ -5045,15 +6230,32 @@ impl MainView {
                             }),
                     )
                     .child(
-                        Button::new("extract-this")
-                            .primary()
-                            .w_full()
-                            .h(px(36.))
-                            .icon(gpui_kit::assets::IconName::ArrowDownToLine)
-                            .label(self.tool_text("detail_extract_item"))
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.extract(true, window, cx)),
-                            ),
+                        v_flex()
+                            .gap_2()
+                            .child(
+                                Button::new("extract-this")
+                                    .primary()
+                                    .w_full()
+                                    .h(px(36.))
+                                    .icon(gpui_kit::assets::IconName::ArrowDownToLine)
+                                    .label(self.tool_text("detail_extract_item"))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.extract(true, window, cx)
+                                    })),
+                            )
+                            .when(row.kind == RowKind::File, |d| {
+                                d.child(
+                                    Button::new("hash-this")
+                                        .outline()
+                                        .w_full()
+                                        .small()
+                                        .icon(Icon::new(gpui_kit::assets::IconName::ShieldCheck))
+                                        .label(self.tool_text("action_hash_entry"))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.hash_selected_entry(window, cx)
+                                        })),
+                                )
+                            }),
                     )
                     .into_any_element()
             }
@@ -5114,7 +6316,38 @@ impl MainView {
                         .when_some(
                             compression_ratio(a.tree.total_size(), a.tree.total_packed()),
                             |d, r| d.child(kv(self.tool_text("detail_saved"), r)),
-                        ),
+                        )
+                        .when_some(a.tree.primary_method(), |d, method| {
+                            d.child(kv(self.tool_text("detail_method"), method.to_string()))
+                        })
+                        .when(a.tree.is_solid(), |d| {
+                            d.child(kv(
+                                self.tool_text("detail_solid"),
+                                self.tool_text("common_yes").into(),
+                            ))
+                        })
+                        .when_some(a.tree.comment(), |d, comment| {
+                            d.child(
+                                v_flex()
+                                    .gap_0p5()
+                                    .child(
+                                        div()
+                                            .text_color(p.fg3)
+                                            .child(self.tool_text("detail_comment")),
+                                    )
+                                    .child(
+                                        div()
+                                            .p_2()
+                                            .rounded(px(6.))
+                                            .bg(p.panel)
+                                            .border_1()
+                                            .border_color(p.line)
+                                            .text_size(px(11.))
+                                            .text_color(p.fg2)
+                                            .child(comment.to_string()),
+                                    ),
+                            )
+                        }),
                 )
                 .child(
                     Button::new("extract-all-side")
@@ -5515,12 +6748,18 @@ impl MainView {
                 self.current().filter(|_| self.page == Page::Archive),
                 |d, a| {
                     let encrypted = a.tree.entries().iter().any(|e| e.encrypted);
+                    let method = a.tree.primary_method().map(str::to_string);
+                    let solid = a.tree.is_solid();
                     d.child(
                         h_flex()
                             .gap_1p5()
                             .text_color(p.fg3)
                             .font_family(cx.theme().mono_font_family.clone())
                             .child(a.format.to_uppercase())
+                            .when_some(method, |d, m| d.child("·").child(m))
+                            .when(solid, |d| {
+                                d.child("·").child(self.tool_text("detail_solid"))
+                            })
                             .when(encrypted, |d| {
                                 d.child("·")
                                     .child(Icon::new(gpui_kit::assets::IconName::Lock).size_3())
@@ -5538,6 +6777,8 @@ impl MainView {
             Overlay::Transform(f) => self.transform_card(f, cx),
             Overlay::PasswordEdit(f) => self.password_edit_card(f, cx),
             Overlay::PasswordDelete(label) => self.password_delete_card(label, cx),
+            Overlay::VaultTransfer(f) => self.vault_transfer_card(f, cx),
+            Overlay::PasswordSync(f) => self.password_sync_card(f, cx),
             Overlay::RecoveryReport(id) => self.recovery_card(*id, cx),
             Overlay::ComparisonReport(id) => self.compare_card(*id, cx),
             Overlay::Password(prompt) => self.password_card(prompt, cx),
@@ -5547,11 +6788,24 @@ impl MainView {
                 groups,
                 scan_incomplete,
             } => self.duplicate_prompt_card(job, groups, *scan_incomplete, cx),
+            Overlay::ConfirmDeleteSources { job, sources } => {
+                self.confirm_delete_sources_card(job, sources, cx)
+            }
             Overlay::Settings => self.settings_card(cx),
+            Overlay::About => self.about_card(cx),
+            Overlay::QuickPreview => self.quick_preview_card(cx),
             Overlay::Privacy => self.privacy_card(cx),
             Overlay::ConfirmDelete(paths) => self.delete_card(paths, cx),
             Overlay::Rename(prompt) => self.rename_card(prompt, cx),
             Overlay::ConfirmTrash(path) => self.trash_card(path, cx),
+            Overlay::ArchiveInput(prompt) => self.archive_input_card(prompt, cx),
+            Overlay::HashVerify(prompt) => self.hash_verify_card(prompt, cx),
+        };
+        let card_width = match self.overlay.as_ref()? {
+            Overlay::QuickPreview => 720.,
+            Overlay::Settings | Overlay::ComparisonReport(_) => 640.,
+            Overlay::Compress(_) | Overlay::HashVerify(_) | Overlay::PasswordSync(_) => 540.,
+            _ => 440.,
         };
         // A tall dialog (settings on a small window) scrolls its content, not the frame.
         let max_height = window.viewport_size().height - px(48.);
@@ -5567,7 +6821,10 @@ impl MainView {
                 .occlude()
                 .child(
                     v_flex()
-                        .w(px(440.))
+                        .w(px(card_width))
+                        .when(matches!(self.overlay, Some(Overlay::Settings)), |d| {
+                            d.h(px(480.))
+                        })
                         .max_w_full()
                         .max_h(max_height)
                         .rounded(px(12.))
@@ -5741,229 +6998,790 @@ impl MainView {
                 )
         };
         let (theme, conflict) = (s.theme, s.on_conflict);
-        let body =
-            v_flex()
-                .gap_4()
-                .child(group(
-                    self.tool_text("language"),
-                    self.language_picker(cx, "language-picker-settings", true)
-                        .into_any_element(),
-                ))
-                .child(group(
-                    self.tool_text("settings_appearance"),
-                    h_flex()
-                        .gap_1()
-                        .children(
-                            [
-                                (
-                                    "theme-system",
-                                    self.tool_text("theme_system"),
-                                    Theme::System,
-                                ),
-                                ("theme-light", self.tool_text("theme_light"), Theme::Light),
-                                ("theme-dark", self.tool_text("theme_dark"), Theme::Dark),
-                            ]
-                            .map(|(id, label, t)| {
-                                segment(id, label, theme == t).on_click(cx.listener(
-                                    move |this, _, window, cx| this.set_theme(t, window, cx),
-                                ))
-                            }),
-                        )
-                        .into_any_element(),
-                ))
-                .child(group(
-                    self.tool_text("settings_accent"),
-                    h_flex()
-                        .gap_2()
-                        .children(
-                            brand::accents(p.win.l < 0.5, &s.language)
-                                .into_iter()
-                                .enumerate()
-                                .map(|(ix, (id, label, colour))| {
-                                    let on = s.accent == id;
-                                    Button::new(("accent", ix))
-                                        .ghost()
-                                        .xsmall()
-                                        .w(px(28.))
-                                        .h(px(28.))
-                                        .rounded_full()
-                                        .border_2()
-                                        .border_color(if on { p.fg } else { p.win })
-                                        .bg(colour)
-                                        .accessibility_label(label)
-                                        .toggled(on)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.set_accent(id, cx);
-                                        }))
-                                })
-                                .collect::<Vec<_>>(),
-                        )
-                        .into_any_element(),
-                ))
-                .child(group(
-                    self.tool_text("settings_conflict"),
-                    h_flex()
-                        .gap_1()
-                        .children(
-                            [
-                                ("conflict-rename", "settings_keep_both", OnConflict::Rename),
-                                ("conflict-skip", "settings_skip", OnConflict::Skip),
-                                ("conflict-replace", "settings_replace", OnConflict::Replace),
-                            ]
-                            .map(|(id, key, c)| {
-                                segment(id, self.tool_text(key), conflict == c).on_click(
-                                    cx.listener(move |this, _, _, cx| {
-                                        this.change_settings(|s| s.on_conflict = c, cx);
-                                    }),
-                                )
-                            }),
-                        )
-                        .into_any_element(),
-                ))
-                .child(group(
-                    self.tool_text("settings_filename_encoding"),
-                    h_flex()
-                        .gap_3()
-                        .items_center()
-                        .child(
-                            div()
-                                .flex_1()
-                                .text_size(px(12.))
-                                .text_color(p.fg3)
-                                .child(self.tool_text("settings_filename_encoding_hint")),
-                        )
-                        .child(self.filename_encoding_picker(cx))
-                        .into_any_element(),
-                ))
-                .child(
-                    v_flex()
-                        .gap_3()
-                        .child(
-                            toggle(
-                                "set-smart",
-                                "row-smart",
-                                self.tool_text("settings_smart_extract"),
-                                self.tool_text("settings_smart_extract_hint"),
-                                s.smart_extract,
-                                |settings, value| settings.smart_extract = value,
-                                cx,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.change_settings(|s| s.smart_extract = !s.smart_extract, cx);
-                            })),
-                        )
-                        .child(
-                            toggle(
-                                "set-open-after-extract",
-                                "row-open-after-extract",
-                                self.tool_text("open_after_extract"),
-                                self.tool_text("open_after_extract_hint"),
-                                s.open_folder_when_done,
-                                |settings, value| settings.open_folder_when_done = value,
-                                cx,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.change_settings(
-                                    |s| s.open_folder_when_done = !s.open_folder_when_done,
-                                    cx,
-                                );
-                            })),
-                        )
-                        .child(
-                            toggle(
-                                "set-task-notifications",
-                                "row-task-notifications",
-                                self.tool_text("task_notifications"),
-                                self.tool_text("task_notifications_hint"),
-                                s.task_notifications,
-                                |settings, value| settings.task_notifications = value,
-                                cx,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.change_settings(
-                                    |s| s.task_notifications = !s.task_notifications,
-                                    cx,
-                                );
-                            })),
-                        )
-                        .child(
-                            toggle(
-                                "set-updates",
-                                "row-updates",
-                                self.tool_text("settings_check_updates"),
-                                self.tool_text("settings_check_updates_hint"),
-                                s.check_updates,
-                                |settings, value| settings.check_updates = value,
-                                cx,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.change_settings(|s| s.check_updates = !s.check_updates, cx);
-                            })),
-                        )
-                        .child(
-                            toggle(
-                                "set-passwords",
-                                "row-passwords",
-                                self.tool_text("settings_remember_passwords"),
-                                self.tool_text("settings_remember_passwords_hint"),
-                                s.remember_passwords,
-                                |settings, value| settings.remember_passwords = value,
-                                cx,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.change_settings(
-                                    |s| s.remember_passwords = !s.remember_passwords,
-                                    cx,
-                                );
-                            })),
-                        )
-                        .when(s.remember_passwords, |d| {
-                            d.child(
-                                h_flex().child(
-                                    Button::new("forget-passwords")
-                                        .outline()
-                                        .small()
-                                        .label(self.tool_text("settings_forget_passwords"))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.forget_all_passwords(cx);
-                                        })),
-                                ),
-                            )
-                        })
-                        .child(
-                            toggle(
-                                "set-stats",
-                                "row-stats",
-                                self.tool_text("settings_install_stats"),
-                                self.tool_text("settings_install_stats_hint"),
-                                s.send_install_stats,
-                                |settings, value| settings.send_install_stats = value,
-                                cx,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.change_settings(
-                                    |s| s.send_install_stats = !s.send_install_stats,
-                                    cx,
-                                );
-                            })),
-                        )
-                        // To read what is sent, and to answer the question once more.
-                        .child(
-                            Button::new("show-privacy")
+        let body = h_flex()
+            .items_start()
+            .h_full()
+            .min_h_0()
+            .child(
+                v_flex()
+                    .w(px(140.))
+                    .h_full()
+                    .flex_none()
+                    .gap_1()
+                    .p_2()
+                    .bg(p.panel)
+                    .border_r_1()
+                    .border_color(p.line)
+                    .children(
+                        [
+                            (
+                                "settings-section-appearance",
+                                "settings_section_general",
+                                Icon::new(IconName::Settings),
+                            ),
+                            (
+                                "settings-section-archive",
+                                "settings_section_archive",
+                                Icon::new(gpui_kit::assets::IconName::FileArchive),
+                            ),
+                            (
+                                "settings-section-privacy",
+                                "settings_section_privacy",
+                                Icon::new(gpui_kit::assets::IconName::ShieldCheck),
+                            ),
+                            (
+                                "settings-section-updates",
+                                "settings_section_updates",
+                                Icon::new(gpui_kit::assets::IconName::ArrowDownToLine),
+                            ),
+                        ]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, (id, key, icon))| {
+                            Button::new(id)
                                 .ghost()
                                 .small()
-                                .icon(Icon::new(gpui_kit::assets::IconName::ShieldCheck))
-                                .label(self.tool_text("settings_show_stats_privacy"))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.show_privacy_notice(cx);
-                                })),
-                        ),
-                );
+                                .icon(icon)
+                                .label(self.tool_text(key))
+                                .when(self.settings_section == index as u8, |button| {
+                                    button.bg(p.accent_soft).text_color(p.accent)
+                                })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.settings_section = index as u8;
+                                    cx.notify();
+                                }))
+                        }),
+                    ),
+            )
+            .child(
+                div()
+                    .id("settings-content")
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .h_full()
+                    .overflow_y_scroll()
+                    .p_4()
+                    .child(
+                        v_flex()
+                            .gap_4()
+                            .when(self.settings_section == 0, |body| {
+                                body.child(group(
+                                    self.tool_text("language"),
+                                    h_flex()
+                                        .child(self.language_picker(
+                                            cx,
+                                            "language-picker-settings",
+                                            true,
+                                        ))
+                                        .into_any_element(),
+                                ))
+                                .child(group(
+                                    self.tool_text("settings_appearance"),
+                                    h_flex()
+                                        .gap_1()
+                                        .children(
+                                            [
+                                                (
+                                                    "theme-system",
+                                                    self.tool_text("theme_system"),
+                                                    Theme::System,
+                                                ),
+                                                (
+                                                    "theme-light",
+                                                    self.tool_text("theme_light"),
+                                                    Theme::Light,
+                                                ),
+                                                (
+                                                    "theme-dark",
+                                                    self.tool_text("theme_dark"),
+                                                    Theme::Dark,
+                                                ),
+                                            ]
+                                            .map(
+                                                |(id, label, t)| {
+                                                    segment(id, label, theme == t).on_click(
+                                                        cx.listener(move |this, _, window, cx| {
+                                                            this.set_theme(t, window, cx)
+                                                        }),
+                                                    )
+                                                },
+                                            ),
+                                        )
+                                        .into_any_element(),
+                                ))
+                                .child(group(
+                                    self.tool_text("settings_accent"),
+                                    h_flex()
+                                        .gap_2()
+                                        .children(
+                                            brand::accents(p.win.l < 0.5, &s.language)
+                                                .into_iter()
+                                                .enumerate()
+                                                .map(|(ix, (id, label, colour))| {
+                                                    let on = s.accent == id;
+                                                    Button::new(("accent", ix))
+                                                        .ghost()
+                                                        .xsmall()
+                                                        .w(px(28.))
+                                                        .h(px(28.))
+                                                        .rounded_full()
+                                                        .border_2()
+                                                        .border_color(if on { p.fg } else { p.win })
+                                                        .bg(colour)
+                                                        .accessibility_label(label)
+                                                        .toggled(on)
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                this.set_accent(id, cx);
+                                                            },
+                                                        ))
+                                                })
+                                                .collect::<Vec<_>>(),
+                                        )
+                                        .into_any_element(),
+                                ))
+                            })
+                            .when(self.settings_section == 1, |body| {
+                                body.child(group(
+                                    self.tool_text("settings_conflict"),
+                                    h_flex()
+                                        .gap_1()
+                                        .children(
+                                            [
+                                                (
+                                                    "conflict-rename",
+                                                    "settings_keep_both",
+                                                    OnConflict::Rename,
+                                                ),
+                                                (
+                                                    "conflict-skip",
+                                                    "settings_skip",
+                                                    OnConflict::Skip,
+                                                ),
+                                                (
+                                                    "conflict-replace",
+                                                    "settings_replace",
+                                                    OnConflict::Replace,
+                                                ),
+                                            ]
+                                            .map(
+                                                |(id, key, c)| {
+                                                    segment(id, self.tool_text(key), conflict == c)
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                this.change_settings(
+                                                                    |s| s.on_conflict = c,
+                                                                    cx,
+                                                                );
+                                                            },
+                                                        ))
+                                                },
+                                            ),
+                                        )
+                                        .into_any_element(),
+                                ))
+                                .child(group(
+                                    self.tool_text("settings_filename_encoding"),
+                                    v_flex()
+                                        .gap_2()
+                                        .items_start()
+                                        .child(div().text_size(px(12.)).text_color(p.fg3).child(
+                                            self.tool_text("settings_filename_encoding_hint"),
+                                        ))
+                                        .child(self.filename_encoding_picker(cx))
+                                        .into_any_element(),
+                                ))
+                                .child(
+                                    v_flex()
+                                        .gap_3()
+                                        .child(
+                                            toggle(
+                                                "set-smart",
+                                                "row-smart",
+                                                self.tool_text("settings_smart_extract"),
+                                                self.tool_text("settings_smart_extract_hint"),
+                                                s.smart_extract,
+                                                |settings, value| settings.smart_extract = value,
+                                                cx,
+                                            )
+                                            .on_click(
+                                                cx.listener(|this, _, _, cx| {
+                                                    this.change_settings(
+                                                        |s| s.smart_extract = !s.smart_extract,
+                                                        cx,
+                                                    );
+                                                }),
+                                            ),
+                                        )
+                                        .child(
+                                            toggle(
+                                                "set-open-after-extract",
+                                                "row-open-after-extract",
+                                                self.tool_text("open_after_extract"),
+                                                self.tool_text("open_after_extract_hint"),
+                                                s.open_folder_when_done,
+                                                |settings, value| {
+                                                    settings.open_folder_when_done = value
+                                                },
+                                                cx,
+                                            )
+                                            .on_click(
+                                                cx.listener(|this, _, _, cx| {
+                                                    this.change_settings(
+                                                        |s| {
+                                                            s.open_folder_when_done =
+                                                                !s.open_folder_when_done
+                                                        },
+                                                        cx,
+                                                    );
+                                                }),
+                                            ),
+                                        )
+                                        .child(
+                                            toggle(
+                                                "set-task-notifications",
+                                                "row-task-notifications",
+                                                self.tool_text("task_notifications"),
+                                                self.tool_text("task_notifications_hint"),
+                                                s.task_notifications,
+                                                |settings, value| {
+                                                    settings.task_notifications = value
+                                                },
+                                                cx,
+                                            )
+                                            .on_click(
+                                                cx.listener(|this, _, _, cx| {
+                                                    this.change_settings(
+                                                        |s| {
+                                                            s.task_notifications =
+                                                                !s.task_notifications
+                                                        },
+                                                        cx,
+                                                    );
+                                                }),
+                                            ),
+                                        )
+                                        .child(
+                                            toggle(
+                                                "set-scan-duplicates",
+                                                "row-scan-duplicates",
+                                                self.tool_text("settings_scan_duplicates"),
+                                                self.tool_text("settings_scan_duplicates_hint"),
+                                                s.scan_duplicates,
+                                                |settings, value| settings.scan_duplicates = value,
+                                                cx,
+                                            )
+                                            .on_click(
+                                                cx.listener(|this, _, _, cx| {
+                                                    this.change_settings(
+                                                        |s| s.scan_duplicates = !s.scan_duplicates,
+                                                        cx,
+                                                    );
+                                                }),
+                                            ),
+                                        ),
+                                )
+                                .child(group(
+                                    self.tool_text("settings_default_format"),
+                                    h_flex()
+                                        .flex_wrap()
+                                        .gap_1()
+                                        .children(
+                                            [
+                                                ("set-fmt-zip", "zip"),
+                                                ("set-fmt-7z", "7z"),
+                                                ("set-fmt-tar", "tar"),
+                                                ("set-fmt-tar-zst", "tar.zst"),
+                                                ("set-fmt-tar-xz", "tar.xz"),
+                                                ("set-fmt-tar-gz", "tar.gz"),
+                                                ("set-fmt-tar-bz2", "tar.bz2"),
+                                                ("set-fmt-tar-lz4", "tar.lz4"),
+                                            ]
+                                            .map(
+                                                |(id, ext)| {
+                                                    segment(id, ext, s.default_format == ext)
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                this.change_settings(
+                                                                    |s| {
+                                                                        s.default_format =
+                                                                            ext.into()
+                                                                    },
+                                                                    cx,
+                                                                );
+                                                            },
+                                                        ))
+                                                },
+                                            ),
+                                        )
+                                        .into_any_element(),
+                                ))
+                                .child(group(
+                                    self.tool_text("settings_default_level"),
+                                    h_flex()
+                                        .gap_1()
+                                        .children(
+                                            [
+                                                ("set-lvl-0", "0", 0u32),
+                                                ("set-lvl-1", "1", 1),
+                                                ("set-lvl-3", "3", 3),
+                                                ("set-lvl-6", "6", 6),
+                                                ("set-lvl-9", "9", 9),
+                                            ]
+                                            .map(
+                                                |(id, label, level)| {
+                                                    segment(id, label, s.default_level == level)
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                this.change_settings(
+                                                                    |s| s.default_level = level,
+                                                                    cx,
+                                                                );
+                                                            },
+                                                        ))
+                                                },
+                                            ),
+                                        )
+                                        .into_any_element(),
+                                ))
+                                .child(group(
+                                    self.tool_text("settings_threads"),
+                                    h_flex()
+                                        .flex_wrap()
+                                        .gap_1()
+                                        .children(
+                                            [
+                                                (
+                                                    "set-thr-0",
+                                                    self.tool_text("settings_threads_auto"),
+                                                    0usize,
+                                                ),
+                                                ("set-thr-1", "1", 1),
+                                                ("set-thr-2", "2", 2),
+                                                ("set-thr-4", "4", 4),
+                                                ("set-thr-8", "8", 8),
+                                                ("set-thr-16", "16", 16),
+                                            ]
+                                            .map(
+                                                |(id, label, threads)| {
+                                                    segment(id, label, s.threads == threads)
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                this.change_settings(
+                                                                    |s| s.threads = threads,
+                                                                    cx,
+                                                                );
+                                                            },
+                                                        ))
+                                                },
+                                            ),
+                                        )
+                                        .into_any_element(),
+                                ))
+                                .child(group(
+                                    self.tool_text("settings_symlinks"),
+                                    h_flex()
+                                        .gap_1()
+                                        .children(
+                                            [
+                                                (
+                                                    "set-sym-skip",
+                                                    "settings_symlinks_skip",
+                                                    SymlinkSetting::Skip,
+                                                ),
+                                                (
+                                                    "set-sym-preserve",
+                                                    "settings_symlinks_preserve",
+                                                    SymlinkSetting::Preserve,
+                                                ),
+                                                (
+                                                    "set-sym-follow",
+                                                    "settings_symlinks_follow",
+                                                    SymlinkSetting::Follow,
+                                                ),
+                                            ]
+                                            .map(
+                                                |(id, key, policy)| {
+                                                    segment(
+                                                        id,
+                                                        self.tool_text(key),
+                                                        s.symlink_policy == policy,
+                                                    )
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.change_settings(
+                                                            |s| s.symlink_policy = policy,
+                                                            cx,
+                                                        );
+                                                    }))
+                                                },
+                                            ),
+                                        )
+                                        .into_any_element(),
+                                ))
+                            })
+                            .when(self.settings_section == 2, |body| {
+                                body.child(
+                                    v_flex()
+                                        .gap_3()
+                                        .child(
+                                            toggle(
+                                                "set-passwords",
+                                                "row-passwords",
+                                                self.tool_text("settings_remember_passwords"),
+                                                self.tool_text("settings_remember_passwords_hint"),
+                                                s.remember_passwords,
+                                                |settings, value| {
+                                                    settings.remember_passwords = value
+                                                },
+                                                cx,
+                                            )
+                                            .on_click(
+                                                cx.listener(|this, _, _, cx| {
+                                                    this.change_settings(
+                                                        |s| {
+                                                            s.remember_passwords =
+                                                                !s.remember_passwords
+                                                        },
+                                                        cx,
+                                                    );
+                                                }),
+                                            ),
+                                        )
+                                        .child(
+                                            h_flex()
+                                                .gap_2()
+                                                .flex_wrap()
+                                                .when(s.remember_passwords, |d| {
+                                                    d.child(
+                                                        Button::new("forget-passwords")
+                                                            .outline()
+                                                            .small()
+                                                            .label(self.tool_text(
+                                                                "settings_forget_passwords",
+                                                            ))
+                                                            .on_click(cx.listener(
+                                                                |this, _, _, cx| {
+                                                                    this.forget_all_passwords(cx);
+                                                                },
+                                                            )),
+                                                    )
+                                                })
+                                                .child(
+                                                    Button::new("settings-password-sync")
+                                                        .outline()
+                                                        .small()
+                                                        .icon(IconName::Globe)
+                                                        .label(
+                                                            self.tool_text(
+                                                                "settings_password_sync",
+                                                            ),
+                                                        )
+                                                        .on_click(cx.listener(
+                                                            |this, _, window, cx| {
+                                                                this.open_password_sync_settings(
+                                                                    window, cx,
+                                                                );
+                                                            },
+                                                        )),
+                                                ),
+                                        )
+                                        .child(
+                                            toggle(
+                                                "set-stats",
+                                                "row-stats",
+                                                self.tool_text("settings_install_stats"),
+                                                self.tool_text("settings_install_stats_hint"),
+                                                s.send_install_stats,
+                                                |settings, value| {
+                                                    settings.send_install_stats = value
+                                                },
+                                                cx,
+                                            )
+                                            .on_click(
+                                                cx.listener(|this, _, _, cx| {
+                                                    this.change_settings(
+                                                        |s| {
+                                                            s.send_install_stats =
+                                                                !s.send_install_stats
+                                                        },
+                                                        cx,
+                                                    );
+                                                }),
+                                            ),
+                                        )
+                                        // To read what is sent, and to answer the question once more.
+                                        .child(
+                                            Button::new("show-privacy")
+                                                .ghost()
+                                                .small()
+                                                .icon(Icon::new(
+                                                    gpui_kit::assets::IconName::ShieldCheck,
+                                                ))
+                                                .label(
+                                                    self.tool_text("settings_show_stats_privacy"),
+                                                )
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.show_privacy_notice(cx);
+                                                })),
+                                        ),
+                                )
+                                .child(group(
+                                    self.tool_text("settings_bomb_limits"),
+                                    v_flex()
+                                        .gap_2()
+                                        .child(
+                                            h_flex()
+                                                .justify_between()
+                                                .items_center()
+                                                .child(
+                                                    div()
+                                                        .text_size(px(12.))
+                                                        .text_color(p.fg2)
+                                                        .child(
+                                                            self.tool_text("settings_max_ratio"),
+                                                        ),
+                                                )
+                                                .child(
+                                                    h_flex().gap_1().children(
+                                                        [
+                                                            ("bomb-r-500", "500x", 500u64),
+                                                            ("bomb-r-1000", "1000x", 1000),
+                                                            ("bomb-r-2000", "2000x", 2000),
+                                                            ("bomb-r-5000", "5000x", 5000),
+                                                        ]
+                                                        .map(|(id, label, v)| {
+                                                            segment(id, label, s.max_ratio == v)
+                                                                .on_click(cx.listener(
+                                                                    move |this, _, _, cx| {
+                                                                        this.change_settings(
+                                                                            |s| s.max_ratio = v,
+                                                                            cx,
+                                                                        );
+                                                                    },
+                                                                ))
+                                                        }),
+                                                    ),
+                                                ),
+                                        )
+                                        .child(
+                                            h_flex()
+                                                .justify_between()
+                                                .items_center()
+                                                .child(
+                                                    div()
+                                                        .text_size(px(12.))
+                                                        .text_color(p.fg2)
+                                                        .child(
+                                                            self.tool_text("settings_ratio_above"),
+                                                        ),
+                                                )
+                                                .child(
+                                                    h_flex().gap_1().children(
+                                                        [
+                                                            ("bomb-a-64", "64 MiB", 64u64),
+                                                            ("bomb-a-256", "256 MiB", 256),
+                                                            ("bomb-a-512", "512 MiB", 512),
+                                                            ("bomb-a-1024", "1 GiB", 1024),
+                                                        ]
+                                                        .map(|(id, label, v)| {
+                                                            segment(
+                                                                id,
+                                                                label,
+                                                                s.ratio_check_above_mb == v,
+                                                            )
+                                                            .on_click(cx.listener(
+                                                                move |this, _, _, cx| {
+                                                                    this.change_settings(
+                                                                        |s| {
+                                                                            s.ratio_check_above_mb =
+                                                                                v
+                                                                        },
+                                                                        cx,
+                                                                    );
+                                                                },
+                                                            ))
+                                                        }),
+                                                    ),
+                                                ),
+                                        )
+                                        .child(
+                                            h_flex()
+                                                .justify_between()
+                                                .items_center()
+                                                .child(
+                                                    div()
+                                                        .text_size(px(12.))
+                                                        .text_color(p.fg2)
+                                                        .child(
+                                                            self.tool_text("settings_max_total"),
+                                                        ),
+                                                )
+                                                .child(
+                                                    h_flex().gap_1().children(
+                                                        [
+                                                            ("bomb-t-16", "16 GiB", 16u64),
+                                                            ("bomb-t-64", "64 GiB", 64),
+                                                            ("bomb-t-256", "256 GiB", 256),
+                                                            ("bomb-t-1024", "1 TiB", 1024),
+                                                        ]
+                                                        .map(|(id, label, v)| {
+                                                            segment(id, label, s.max_total_gb == v)
+                                                                .on_click(cx.listener(
+                                                                    move |this, _, _, cx| {
+                                                                        this.change_settings(
+                                                                            |s| s.max_total_gb = v,
+                                                                            cx,
+                                                                        );
+                                                                    },
+                                                                ))
+                                                        }),
+                                                    ),
+                                                ),
+                                        )
+                                        .into_any_element(),
+                                ))
+                            })
+                            .when(self.settings_section == 3, |body| {
+                                let version_text = self
+                                    .tool_text("settings_current_version")
+                                    .replace("{version}", env!("CARGO_PKG_VERSION"));
+                                let checking =
+                                    matches!(self.manual_update_check, ManualUpdateCheck::Checking);
+                                let status_block = match &self.manual_update_check {
+                                    ManualUpdateCheck::Idle => None,
+                                    ManualUpdateCheck::Checking => Some(
+                                        div()
+                                            .text_size(px(12.))
+                                            .text_color(p.fg2)
+                                            .child(self.tool_text("update_checking"))
+                                            .into_any_element(),
+                                    ),
+                                    ManualUpdateCheck::UpToDate => Some(
+                                        div()
+                                            .text_size(px(12.))
+                                            .text_color(p.accent)
+                                            .child(self.tool_text("update_up_to_date"))
+                                            .into_any_element(),
+                                    ),
+                                    ManualUpdateCheck::Failed(err) => Some(
+                                        div()
+                                            .text_size(px(12.))
+                                            .text_color(p.danger)
+                                            .child(
+                                                self.tool_text("update_failed")
+                                                    .replace("{error}", err),
+                                            )
+                                            .into_any_element(),
+                                    ),
+                                    ManualUpdateCheck::Available(update) => Some(
+                                        v_flex()
+                                            .gap_2()
+                                            .p_3()
+                                            .rounded(px(8.))
+                                            .bg(p.panel)
+                                            .border_1()
+                                            .border_color(p.line)
+                                            .child(div().text_color(p.accent).child(
+                                                self.tool_text("update_available_detail").replace(
+                                                    "{version}",
+                                                    &update.version.to_string(),
+                                                ),
+                                            ))
+                                            .when(!update.notes.trim().is_empty(), |d| {
+                                                d.child(
+                                                    div()
+                                                        .text_size(px(11.))
+                                                        .text_color(p.fg3)
+                                                        .child(self.tool_text("update_notes")),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_size(px(12.))
+                                                        .text_color(p.fg2)
+                                                        .child(update.notes.clone()),
+                                                )
+                                            })
+                                            .child(
+                                                h_flex().child(
+                                                    Button::new("settings-install-update")
+                                                        .primary()
+                                                        .small()
+                                                        .icon(IconName::ArrowDown)
+                                                        .label(self.tool_text("update_install_now"))
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.install_update(cx);
+                                                        })),
+                                                ),
+                                            )
+                                            .into_any_element(),
+                                    ),
+                                };
+                                body.child(
+                                    toggle(
+                                        "set-updates",
+                                        "row-updates",
+                                        self.tool_text("settings_check_updates"),
+                                        self.tool_text("settings_check_updates_hint"),
+                                        s.check_updates,
+                                        |settings, value| settings.check_updates = value,
+                                        cx,
+                                    )
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            this.change_settings(
+                                                |s| s.check_updates = !s.check_updates,
+                                                cx,
+                                            );
+                                        },
+                                    )),
+                                )
+                                .child(
+                                    h_flex()
+                                        .justify_between()
+                                        .items_center()
+                                        .child(
+                                            div()
+                                                .text_size(px(12.))
+                                                .font_family(cx.theme().mono_font_family.clone())
+                                                .text_color(p.fg2)
+                                                .child(version_text),
+                                        )
+                                        .child(
+                                            Button::new("check-updates-now")
+                                                .outline()
+                                                .small()
+                                                .icon(IconName::RotateCw)
+                                                .label(self.tool_text("update_check_now"))
+                                                .disabled(checking)
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.check_for_update_now(cx);
+                                                })),
+                                        ),
+                                )
+                                .when_some(status_block, |d, block| d.child(block))
+                                .child(
+                                    h_flex().child(
+                                        Button::new("open-about")
+                                            .ghost()
+                                            .small()
+                                            .icon(Icon::new(
+                                                gpui_kit::assets::IconName::FileArchive,
+                                            ))
+                                            .label(self.tool_text("about_button"))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.open_about(cx);
+                                            })),
+                                    ),
+                                )
+                            }),
+                    ),
+            );
         Dialog {
             tone: Tone::Neutral,
             icon: Icon::new(IconName::Settings),
             title: self.tool_text("settings_title").into(),
-            lead: Some(self.tool_text("settings_hint").into()),
+            lead: None,
             body: Some(body.into_any_element()),
             buttons: vec![
                 Button::new("settings-close")
@@ -5974,7 +7792,7 @@ impl MainView {
                     .into_any_element(),
             ],
         }
-        .render(&p)
+        .render_settings(&p)
     }
 
     fn privacy_card(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -6170,6 +7988,7 @@ impl MainView {
 
     fn compress_card(&self, form: &CompressForm, cx: &mut Context<Self>) -> AnyElement {
         let p = palette(cx);
+        let mono = cx.theme().mono_font_family.clone();
         let names: Vec<String> = form
             .sources
             .iter()
@@ -6187,8 +8006,75 @@ impl MainView {
             .tool_text("compress_selection")
             .replace("{count}", &names.len().to_string())
             .replace("{names}", &names.join(self.tool_text("list_separator")));
+        let single_file_ok = form.sources.len() == 1 && form.sources[0].is_file();
+        let can_remove_source = form.sources.len() > 1;
+        let estimate_text = form.estimated.map(|(files, bytes)| {
+            let factor = match (form.format, form.preset) {
+                (Format::Tar, _) => 100u64,
+                (_, Preset::Fast) => 75,
+                (_, Preset::Smallest) => 45,
+                _ => 60,
+            };
+            let est = bytes.saturating_mul(factor) / 100;
+            self.tool_text("compress_estimate")
+                .replace("{size}", &format_size(bytes))
+                .replace("{files}", &group_digits(files))
+                .replace("{est}", &format_size(est))
+        });
+        let format_button_id = |f: Format| -> &'static str {
+            match f {
+                Format::Zip => "fmt-zip",
+                Format::SevenZ => "fmt-7z",
+                Format::Tar => "fmt-tar",
+                Format::TarZst => "fmt-tar-zst",
+                Format::TarXz => "fmt-tar-xz",
+                Format::TarGz => "fmt-tar-gz",
+                Format::TarBz2 => "fmt-tar-bz2",
+                Format::TarLz4 => "fmt-tar-lz4",
+                Format::Gz => "fmt-gz",
+                Format::Xz => "fmt-xz",
+                Format::Zst => "fmt-zst",
+                Format::Bz2 => "fmt-bz2",
+                Format::Lz4 => "fmt-lz4",
+            }
+        };
+        let method_choices: Vec<(&'static str, &'static str, CompressionMethodChoice)> =
+            match form.format {
+                Format::Zip => vec![
+                    (
+                        "method-auto",
+                        self.tool_text("compress_method_auto"),
+                        CompressionMethodChoice::Auto,
+                    ),
+                    ("method-store", "Store", CompressionMethodChoice::Store),
+                    (
+                        "method-deflate",
+                        "Deflate",
+                        CompressionMethodChoice::Deflate,
+                    ),
+                    ("method-bzip2", "BZip2", CompressionMethodChoice::Bzip2),
+                    ("method-zstd", "Zstd", CompressionMethodChoice::Zstd),
+                ],
+                Format::SevenZ => vec![
+                    (
+                        "method-auto",
+                        self.tool_text("compress_method_auto"),
+                        CompressionMethodChoice::Auto,
+                    ),
+                    ("method-store", "Store", CompressionMethodChoice::Store),
+                    ("method-lzma2", "LZMA2", CompressionMethodChoice::Lzma2),
+                    ("method-zstd", "Zstd", CompressionMethodChoice::Zstd),
+                    ("method-bzip2", "BZip2", CompressionMethodChoice::Bzip2),
+                    (
+                        "method-deflate",
+                        "Deflate",
+                        CompressionMethodChoice::Deflate,
+                    ),
+                ],
+                _ => Vec::new(),
+            };
         let body = v_flex()
-            .gap_4()
+            .gap_3()
             .child(
                 v_flex()
                     .gap_1()
@@ -6209,21 +8095,158 @@ impl MainView {
                         div()
                             .text_color(p.fg3)
                             .text_size(px(12.))
+                            .child(self.tool_text("compress_output_dir")),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .px_2()
+                            .h(px(34.))
+                            .rounded(px(8.))
+                            .border_1()
+                            .border_color(p.line)
+                            .bg(p.panel)
+                            .items_center()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .text_size(px(12.))
+                                    .font_family(mono.clone())
+                                    .text_color(p.fg2)
+                                    .child(form.output_dir.to_string_lossy().into_owned()),
+                            )
+                            .child(
+                                Button::new("compress-change-dir")
+                                    .ghost()
+                                    .xsmall()
+                                    .label(self.tool_text("compress_change_dir"))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.pick_compress_output_dir(window, cx);
+                                    })),
+                            ),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(
+                        h_flex()
+                            .justify_between()
+                            .items_center()
+                            .child(
+                                div().text_color(p.fg3).text_size(px(12.)).child(
+                                    self.tool_text("compress_sources_label")
+                                        .replace("{count}", &form.sources.len().to_string()),
+                                ),
+                            )
+                            .child(
+                                h_flex()
+                                    .gap_1()
+                                    .child(
+                                        Button::new("compress-add-files")
+                                            .ghost()
+                                            .xsmall()
+                                            .icon(IconName::Plus)
+                                            .label(self.tool_text("compress_add_files"))
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.compress_add_sources(false, window, cx);
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("compress-add-folder")
+                                            .ghost()
+                                            .xsmall()
+                                            .icon(IconName::Folder)
+                                            .label(self.tool_text("compress_add_folder"))
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.compress_add_sources(true, window, cx);
+                                            })),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        v_flex()
+                            .gap_0p5()
+                            .max_h(px(96.))
+                            .id("compress-sources-list")
+                            .overflow_y_scroll()
+                            .p_1()
+                            .rounded(px(8.))
+                            .bg(p.panel)
+                            .border_1()
+                            .border_color(p.line)
+                            .children(names.iter().enumerate().map(|(ix, label)| {
+                                h_flex()
+                                    .h(px(24.))
+                                    .px_1p5()
+                                    .gap_2()
+                                    .items_center()
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .overflow_hidden()
+                                            .text_ellipsis()
+                                            .text_size(px(12.))
+                                            .font_family(mono.clone())
+                                            .child(label.clone()),
+                                    )
+                                    .when(can_remove_source, |row| {
+                                        row.child(
+                                            Button::new(("compress-rm-src", ix))
+                                                .ghost()
+                                                .xsmall()
+                                                .icon(IconName::Close)
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.remove_compress_source(ix, cx);
+                                                })),
+                                        )
+                                    })
+                            })),
+                    )
+                    .when_some(estimate_text, |d, text| {
+                        d.child(
+                            div()
+                                .text_size(px(11.))
+                                .font_family(mono.clone())
+                                .text_color(p.fg3)
+                                .child(text),
+                        )
+                    }),
+            )
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_color(p.fg3)
+                            .text_size(px(12.))
                             .child(self.tool_text("compress_format_label")),
                     )
-                    .child(h_flex().gap_1().children(Format::ALL.into_iter().map(|f| {
-                        let id: &'static str = match f {
-                            Format::Zip => "fmt-zip",
-                            Format::SevenZ => "fmt-7z",
-                            Format::TarZst => "fmt-tar-zst",
-                            Format::TarXz => "fmt-tar-xz",
-                            Format::TarGz => "fmt-tar-gz",
-                            Format::TarBz2 => "fmt-tar-bz2",
-                            Format::TarLz4 => "fmt-tar-lz4",
-                        };
-                        segment(id, f.extension(), form.format == f)
-                            .on_click(cx.listener(move |this, _, _, cx| this.set_format(f, cx)))
-                    }))),
+                    .child(
+                        h_flex()
+                            .flex_wrap()
+                            .gap_1()
+                            .children(Format::ALL.into_iter().map(|f| {
+                                segment(format_button_id(f), f.extension(), form.format == f)
+                                    .on_click(
+                                        cx.listener(move |this, _, _, cx| this.set_format(f, cx)),
+                                    )
+                            }))
+                            .when(single_file_ok, |row| {
+                                row.children(Format::SINGLE.into_iter().map(|f| {
+                                    segment(format_button_id(f), f.extension(), form.format == f)
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.set_format(f, cx)
+                                            }),
+                                        )
+                                }))
+                            }),
+                    ),
             )
             .child(
                 v_flex()
@@ -6235,40 +8258,46 @@ impl MainView {
                             .child(self.tool_text("compress_preset_label")),
                     )
                     .child(
-                        h_flex().gap_1().children(
-                            [
-                                ("preset-fast", "preset_fast", Preset::Fast),
-                                ("preset-balanced", "preset_balanced", Preset::Balanced),
-                                ("preset-smallest", "preset_smallest", Preset::Smallest),
-                            ]
-                            .into_iter()
-                            .map(|(id, key, preset)| {
-                                segment(id, self.tool_text(key), form.preset == preset).on_click(
-                                    cx.listener(move |this, _, _, cx| this.set_preset(preset, cx)),
+                        h_flex()
+                            .flex_wrap()
+                            .gap_1()
+                            .children(
+                                [
+                                    ("preset-fast", "preset_fast", Preset::Fast),
+                                    ("preset-balanced", "preset_balanced", Preset::Balanced),
+                                    ("preset-smallest", "preset_smallest", Preset::Smallest),
+                                ]
+                                .into_iter()
+                                .map(|(id, key, preset)| {
+                                    segment(id, self.tool_text(key), form.preset == preset)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.set_preset(preset, cx)
+                                        }))
+                                }),
+                            )
+                            .when(form.format.supports_volumes(), |row| {
+                                row.child(
+                                    segment(
+                                        "preset-email-share",
+                                        self.tool_text("preset_email_share"),
+                                        form.preset == Preset::EmailShare,
+                                    )
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| this.set_preset(Preset::EmailShare, cx),
+                                    )),
                                 )
-                            }),
-                        ),
+                            })
+                            .child(
+                                segment(
+                                    "preset-portable",
+                                    self.tool_text("preset_portable"),
+                                    form.preset == Preset::Portable,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| this.set_preset(Preset::Portable, cx),
+                                )),
+                            ),
                     ),
-            )
-            .when(form.format.supports_volumes(), |d| {
-                d.child(
-                    segment(
-                        "preset-email-share",
-                        self.tool_text("preset_email_share"),
-                        form.preset == Preset::EmailShare,
-                    )
-                    .on_click(
-                        cx.listener(|this, _, _, cx| this.set_preset(Preset::EmailShare, cx)),
-                    ),
-                )
-            })
-            .child(
-                segment(
-                    "preset-portable",
-                    self.tool_text("preset_portable"),
-                    form.preset == Preset::Portable,
-                )
-                .on_click(cx.listener(|this, _, _, cx| this.set_preset(Preset::Portable, cx))),
             )
             .when(form.format.supports_password(), |d| {
                 d.child(
@@ -6287,54 +8316,257 @@ impl MainView {
                         ),
                 )
             })
-            .when(form.format.supports_volumes(), |d| {
+            .child(
+                h_flex().child(
+                    Button::new("compress-toggle-advanced")
+                        .ghost()
+                        .small()
+                        .icon(if form.show_advanced {
+                            IconName::ChevronDown
+                        } else {
+                            IconName::ChevronRight
+                        })
+                        .label(self.tool_text("compress_advanced"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(Overlay::Compress(f)) = &mut this.overlay {
+                                f.show_advanced = !f.show_advanced;
+                            }
+                            cx.notify();
+                        })),
+                ),
+            )
+            .when(form.show_advanced, |d| {
                 d.child(
                     v_flex()
-                        .gap_1()
-                        .child(
-                            div()
-                                .text_color(p.fg3)
-                                .text_size(px(12.))
-                                .child(self.tool_text("volume_size")),
-                        )
-                        .child(
-                            Input::new(&form.volume_size).aria_label(self.tool_text("volume_size")),
-                        ),
-                )
-            })
-            .when(form.format == Format::SevenZ, |d| {
-                d.child(
-                    h_flex()
-                        .gap_2()
+                        .gap_3()
+                        .p_3()
+                        .rounded(px(8.))
+                        .bg(p.panel)
+                        .border_1()
+                        .border_color(p.line)
+                        .when(!method_choices.is_empty(), |box_el| {
+                            box_el.child(
+                                v_flex()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .text_color(p.fg3)
+                                            .text_size(px(12.))
+                                            .child(self.tool_text("compress_method")),
+                                    )
+                                    .child(h_flex().flex_wrap().gap_1().children(
+                                        method_choices.into_iter().map(|(id, label, choice)| {
+                                            segment(id, label, form.method == choice).on_click(
+                                                cx.listener(move |this, _, _, cx| {
+                                                    if let Some(Overlay::Compress(f)) =
+                                                        &mut this.overlay
+                                                    {
+                                                        f.method = choice;
+                                                    }
+                                                    cx.notify();
+                                                }),
+                                            )
+                                        }),
+                                    )),
+                            )
+                        })
                         .child(
                             v_flex()
-                                .flex_1()
                                 .gap_1()
                                 .child(
                                     div()
                                         .text_color(p.fg3)
                                         .text_size(px(12.))
-                                        .child(self.tool_text("dict_size")),
+                                        .child(self.tool_text("settings_threads")),
                                 )
                                 .child(
-                                    Input::new(&form.dictionary_size)
-                                        .aria_label(self.tool_text("dict_size")),
+                                    h_flex().flex_wrap().gap_1().children(
+                                        [
+                                            (
+                                                "cthr-0",
+                                                self.tool_text("settings_threads_auto"),
+                                                0usize,
+                                            ),
+                                            ("cthr-1", "1", 1),
+                                            ("cthr-2", "2", 2),
+                                            ("cthr-4", "4", 4),
+                                            ("cthr-8", "8", 8),
+                                            ("cthr-16", "16", 16),
+                                        ]
+                                        .into_iter()
+                                        .map(
+                                            |(id, label, count)| {
+                                                segment(id, label, form.threads == count).on_click(
+                                                    cx.listener(move |this, _, _, cx| {
+                                                        if let Some(Overlay::Compress(f)) =
+                                                            &mut this.overlay
+                                                        {
+                                                            f.threads = count;
+                                                        }
+                                                        cx.notify();
+                                                    }),
+                                                )
+                                            },
+                                        ),
+                                    ),
                                 ),
                         )
+                        .when(form.format.supports_volumes(), |box_el| {
+                            box_el.child(
+                                v_flex()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .text_color(p.fg3)
+                                            .text_size(px(12.))
+                                            .child(self.tool_text("volume_size")),
+                                    )
+                                    .child(
+                                        Input::new(&form.volume_size)
+                                            .aria_label(self.tool_text("volume_size")),
+                                    ),
+                            )
+                        })
+                        .when(form.format == Format::SevenZ, |box_el| {
+                            box_el
+                                .child(
+                                    h_flex()
+                                        .gap_2()
+                                        .child(
+                                            v_flex()
+                                                .flex_1()
+                                                .gap_1()
+                                                .child(
+                                                    div()
+                                                        .text_color(p.fg3)
+                                                        .text_size(px(12.))
+                                                        .child(self.tool_text("dict_size")),
+                                                )
+                                                .child(
+                                                    Input::new(&form.dictionary_size)
+                                                        .aria_label(self.tool_text("dict_size")),
+                                                ),
+                                        )
+                                        .child(
+                                            v_flex()
+                                                .flex_1()
+                                                .gap_1()
+                                                .child(
+                                                    div()
+                                                        .text_color(p.fg3)
+                                                        .text_size(px(12.))
+                                                        .child(self.tool_text("solid_size")),
+                                                )
+                                                .child(
+                                                    Input::new(&form.solid_block_size)
+                                                        .aria_label(self.tool_text("solid_size")),
+                                                ),
+                                        ),
+                                )
+                                .child(
+                                    h_flex()
+                                        .justify_between()
+                                        .items_center()
+                                        .child(
+                                            div()
+                                                .text_size(px(12.))
+                                                .child(self.tool_text("compress_encrypt_headers")),
+                                        )
+                                        .child(
+                                            Switch::new("compress-encrypt-headers")
+                                                .checked(form.encrypt_headers)
+                                                .on_change(cx.listener(
+                                                    |this, val: &bool, _, cx| {
+                                                        if let Some(Overlay::Compress(f)) =
+                                                            &mut this.overlay
+                                                        {
+                                                            f.encrypt_headers = *val;
+                                                        }
+                                                        cx.notify();
+                                                    },
+                                                )),
+                                        ),
+                                )
+                        })
+                        .when(form.format == Format::Zip, |box_el| {
+                            box_el.child(
+                                v_flex()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .text_color(p.fg3)
+                                            .text_size(px(12.))
+                                            .child(self.tool_text("compress_comment_label")),
+                                    )
+                                    .child(Input::new(&form.comment)),
+                            )
+                        })
                         .child(
                             v_flex()
-                                .flex_1()
                                 .gap_1()
                                 .child(
                                     div()
                                         .text_color(p.fg3)
                                         .text_size(px(12.))
-                                        .child(self.tool_text("solid_size")),
+                                        .child(self.tool_text("compress_exclude_label")),
+                                )
+                                .child(Input::new(&form.exclude_patterns)),
+                        )
+                        .child(
+                            h_flex()
+                                .justify_between()
+                                .items_center()
+                                .child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .child(self.tool_text("compress_skip_duplicates")),
                                 )
                                 .child(
-                                    Input::new(&form.solid_block_size)
-                                        .aria_label(self.tool_text("solid_size")),
+                                    Switch::new("compress-skip-duplicates")
+                                        .checked(!form.scan_duplicates)
+                                        .on_change(cx.listener(|this, skip: &bool, _, cx| {
+                                            if let Some(Overlay::Compress(f)) = &mut this.overlay {
+                                                f.scan_duplicates = !*skip;
+                                            }
+                                            cx.notify();
+                                        })),
                                 ),
+                        )
+                        .child(
+                            v_flex()
+                                .gap_1()
+                                .child(
+                                    h_flex()
+                                        .justify_between()
+                                        .items_center()
+                                        .child(
+                                            div()
+                                                .text_size(px(12.))
+                                                .child(self.tool_text("compress_delete_sources")),
+                                        )
+                                        .child(
+                                            Switch::new("compress-delete-sources")
+                                                .checked(form.delete_sources_after_verify)
+                                                .on_change(cx.listener(
+                                                    |this, val: &bool, _, cx| {
+                                                        if let Some(Overlay::Compress(f)) =
+                                                            &mut this.overlay
+                                                        {
+                                                            f.delete_sources_after_verify = *val;
+                                                        }
+                                                        cx.notify();
+                                                    },
+                                                )),
+                                        ),
+                                )
+                                .when(form.delete_sources_after_verify, |w| {
+                                    w.child(
+                                        div()
+                                            .text_size(px(11.))
+                                            .text_color(p.warn)
+                                            .child(self.tool_text("compress_delete_sources_warn")),
+                                    )
+                                }),
                         ),
                 )
             });

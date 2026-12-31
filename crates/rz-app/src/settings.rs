@@ -1,6 +1,6 @@
 //! User settings: a small JSON file that survives upgrades and damage.
 
-use rz_core::{CreateOptions, Error, Result};
+use rz_core::{CreateOptions, Error, Result, SymlinkPolicy};
 use rz_engine::{ExtractOptions, Overwrite};
 use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
@@ -38,6 +38,52 @@ pub enum FolderView {
     #[default]
     List,
     Icons,
+}
+
+/// Persisted symbolic link handling strategy for compression and extraction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum SymlinkSetting {
+    Skip,
+    #[default]
+    Preserve,
+    Follow,
+}
+
+impl From<SymlinkSetting> for SymlinkPolicy {
+    fn from(value: SymlinkSetting) -> Self {
+        match value {
+            SymlinkSetting::Skip => SymlinkPolicy::Skip,
+            SymlinkSetting::Preserve => SymlinkPolicy::Preserve,
+            SymlinkSetting::Follow => SymlinkPolicy::Follow,
+        }
+    }
+}
+
+/// Non-secret WebDAV configuration for encrypted password-book cloud sync.
+///
+/// The WebDAV app password and vault encryption passphrase are never stored here;
+/// they live strictly in the OS keychain (`SyncSecretStore`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PasswordSyncSettings {
+    pub enabled: bool,
+    pub url: String,
+    pub username: String,
+    pub remote_path: String,
+    pub auto_sync: bool,
+}
+
+impl Default for PasswordSyncSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            url: String::new(),
+            username: String::new(),
+            remote_path: crate::vault_sync::DEFAULT_REMOTE_VAULT_PATH.into(),
+            auto_sync: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -79,6 +125,12 @@ pub struct Settings {
     /// Suppresses a location until an archive from it is opened again.
     pub hidden_locations: Vec<PathBuf>,
     pub folder_view: FolderView,
+    /// How symbolic links are handled when creating and extracting archives.
+    pub symlink_policy: SymlinkSetting,
+    /// Whether the GUI runs pre-compression duplicate scanning automatically.
+    pub scan_duplicates: bool,
+    /// Optional BYOS WebDAV cloud sync settings for the encrypted password book.
+    pub password_sync: PasswordSyncSettings,
 }
 
 impl Default for Settings {
@@ -107,6 +159,9 @@ impl Default for Settings {
             recent_locations: Vec::new(),
             hidden_locations: Vec::new(),
             folder_view: FolderView::List,
+            symlink_policy: SymlinkSetting::Preserve,
+            scan_duplicates: true,
+            password_sync: PasswordSyncSettings::default(),
         }
     }
 }
@@ -155,6 +210,12 @@ impl Settings {
         if self.name_encoding.trim().is_empty() {
             self.name_encoding = "auto".into();
         }
+        self.password_sync.url = self.password_sync.url.trim().to_string();
+        self.password_sync.username = self.password_sync.username.trim().to_string();
+        self.password_sync.remote_path = self.password_sync.remote_path.trim().to_string();
+        if self.password_sync.remote_path.is_empty() {
+            self.password_sync.remote_path = crate::vault_sync::DEFAULT_REMOTE_VAULT_PATH.into();
+        }
         self.recent.truncate(MAX_RECENT);
         let mut seen = std::collections::HashSet::new();
         self.favorites
@@ -195,6 +256,9 @@ impl Settings {
             threads: self.threads,
             memory_budget: CreateOptions::default().memory_budget,
             only: None,
+            symlink_policy: self.symlink_policy.into(),
+            origin_tag: None,
+            ..ExtractOptions::default()
         }
     }
 
@@ -203,6 +267,7 @@ impl Settings {
             level: self.default_level,
             password,
             threads: self.threads,
+            symlink_policy: self.symlink_policy.into(),
             ..CreateOptions::default()
         }
     }
@@ -601,5 +666,43 @@ mod tests {
                 "failed save left a temp file"
             );
         }
+    }
+
+    #[test]
+    fn password_sync_settings_sanitize_and_keep_legacy_json_compatible() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        std::fs::write(&path, r#"{"theme":"dark","remember_passwords":true}"#).unwrap();
+        let loaded = Settings::load(&path);
+        assert!(!loaded.password_sync.enabled);
+        assert!(loaded.password_sync.auto_sync);
+        assert_eq!(
+            loaded.password_sync.remote_path,
+            crate::vault_sync::DEFAULT_REMOTE_VAULT_PATH
+        );
+
+        let dirty = Settings {
+            password_sync: PasswordSyncSettings {
+                enabled: true,
+                url: "  https://dav.jianguoyun.com/dav/  ".into(),
+                username: "  alice@example.com ".into(),
+                remote_path: "   ".into(),
+                auto_sync: false,
+            },
+            ..Settings::default()
+        };
+        dirty.save(&path).unwrap();
+        let reloaded = Settings::load(&path);
+        assert!(reloaded.password_sync.enabled);
+        assert_eq!(
+            reloaded.password_sync.url,
+            "https://dav.jianguoyun.com/dav/"
+        );
+        assert_eq!(reloaded.password_sync.username, "alice@example.com");
+        assert_eq!(
+            reloaded.password_sync.remote_path,
+            crate::vault_sync::DEFAULT_REMOTE_VAULT_PATH
+        );
+        assert!(!reloaded.password_sync.auto_sync);
     }
 }

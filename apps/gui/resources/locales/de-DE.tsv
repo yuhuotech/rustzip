@@ -332,6 +332,10 @@ language_ar	Arabisch
 language_pt	Portugiesisch
 language_ru	Russisch
 settings_title	Einstellungen
+settings_section_general	Allgemein
+settings_section_archive	Archive
+settings_section_privacy	Datenschutz und Sicherheit
+settings_section_updates	Updates
 settings_hint	Änderungen werden sofort gespeichert.
 settings_done	Fertig
 settings_appearance	Darstellung
@@ -393,3 +397,131 @@ compare_changed	Inhalt geändert
 compare_type_changed	Typ geändert
 compare_not_compared	Symlink-Ziel nicht verglichen
 compare_more	{count} weitere Unterschiede werden nicht angezeigt (maximal 500 Einträge)
+settings_default_format	Standard-Archivformat
+settings_default_level	Standard-Komprimierungsstufe
+settings_threads	Standard-Threads
+settings_threads_auto	Automatisch
+settings_symlinks	Symbolische Links
+settings_symlinks_skip	Überspringen
+settings_symlinks_preserve	Sichere Links behalten
+settings_symlinks_follow	Zielen folgen
+settings_scan_duplicates	Duplikate vor dem Komprimieren prüfen
+settings_scan_duplicates_hint	Identische Dateien vor der Archivierung anhand ihres Inhalts-Hash erkennen.
+settings_bomb_limits	Schutzgrenzen für Komprimierungsbomben
+settings_max_ratio	Maximales Verhältnis
+settings_ratio_above	Prüfschwelle
+settings_max_total	Maximale entpackte Gesamtgröße
+settings_current_version	Aktuelle Version: {version}
+update_check_now	Jetzt nach Updates suchen
+update_checking	Suche nach Updates…
+update_up_to_date	Sie verwenden bereits die neueste Version.
+update_available_detail	Update {version} ist verfügbar
+update_install_now	Herunterladen und installieren
+update_notes	Versionshinweise
+about_button	Über RustZIP & Lizenzen…
+about_title	Über RustZIP
+about_subtitle	Version {version} · Lizenz: MIT OR Apache-2.0
+about_components	Open-Source-Kernkomponenten: Rust, GPUI Kit, zip, sevenz-rust2, flate2, zstd, liblzma, bzip2, lz4_flex, hayro, symphonia, rodio, libarchive. Optionales schreibgeschütztes RAR-Entpacken nutzt unRAR und erstellt niemals RAR-Archive.
+compress_output_dir	Speichern unter
+compress_change_dir	Ändern…
+compress_sources_label	Zu komprimierende Elemente ({count})
+compress_add_files	Dateien hinzufügen…
+compress_add_folder	Ordner hinzufügen…
+compress_advanced	Erweiterte Optionen
+compress_method	Komprimierungsmethode
+compress_method_auto	Automatisch
+compress_encrypt_headers	Dateinamen verschlüsseln (7z)
+compress_exclude_label	Ausschlussmuster (kommagetrennt, z. B. .DS_Store, .git, node_modules/**)
+compress_comment_label	Archivkommentar (ZIP)
+compress_skip_duplicates	Duplikatprüfung für dieses Archiv überspringen
+compress_delete_sources	Archiv prüfen und Quellen in Papierkorb legen
+compress_delete_sources_warn	Quellen werden erst nach vollständigem Schreiben und Prüfen des Archivs in den Papierkorb verschoben.
+compress_estimate	Quelle {size} ({files} Dateien) · geschätzte Ausgabe ~{est}
+compress_delete_confirm_title	Quellen nach Prüfung in den Papierkorb verschieben?
+compress_delete_confirm_lead	Nach erfolgreicher Prüfung werden {count} ausgewählte Quellelemente in den Papierkorb verschoben.
+compress_trashed_sources	Archiv geprüft; Quellelemente wurden in den Papierkorb verschoben.
+toolbar_tree	Ordnerbaum
+toolbar_more	Mehr
+action_new_folder	Neuer Ordner…
+action_move_to	In Ordner verschieben…
+action_archive_comment	Archivkommentar…
+action_change_password	Passwort ändern / entfernen…
+action_hash_entry	Prüfsumme berechnen…
+action_extract_each	Jedes in eigenen Ordner entpacken ({count})
+tree_root	Stammverzeichnis
+detail_method	Methode
+detail_crc32	CRC32
+detail_link_target	Linkziel
+detail_solid	Solid-Archiv
+detail_comment	Kommentar
+dialog_mkdir_title	Neuer Ordner im Archiv
+dialog_mkdir_hint	Ordnernamen oder relativen Pfad eingeben (z. B. docs/2026).
+dialog_move_title	Einträge in Ordner verschieben
+dialog_move_hint	Zielordnerpfad eingeben (leer für Stammverzeichnis) oder unten Ordner wählen.
+dialog_comment_title	ZIP-Archivkommentar
+dialog_comment_hint	Speichern aktualisiert den Kommentar; leer lassen zum Löschen.
+dialog_change_pw_title	Passwort ändern oder entfernen
+dialog_change_pw_hint	Neues Passwort zum Neuverschlüsseln eingeben oder leer lassen, um die Verschlüsselung zu entfernen.
+hash_verify_title	Eintrags-Prüfsumme & Vergleich
+hash_verify_placeholder	Erwarteten CRC32 / SHA-256 / BLAKE3 Hex-Wert einfügen…
+hash_verify_match	Übereinstimmung ({algo})
+hash_verify_mismatch	Stimmt nicht überein
+preview_expand	Vorschau vergrößern (Leertaste)
+preview_page	Seite {page} / {total}
+preview_prev_page	Zurück
+preview_next_page	Weiter
+audio_pause	Pause
+audio_resume	Fortsetzen
+compare_pick_file	Anderes Archiv wählen…
+compare_text_diff	Diff anzeigen
+compare_diff_loading	Text-Diff wird geladen…
+compare_diff_unavailable	Für diesen Eintrag ist kein Text-Diff verfügbar.
+compare_extract_diffs	Abweichende Dateien entpacken…
+compare_no_extractable	Keine hinzugefügten oder geänderten Dateien im rechten Archiv zum Entpacken vorhanden.
+vault_export	Tresor exportieren…
+vault_import	Tresor importieren…
+vault_export_title	Verschlüsselten Tresor exportieren
+vault_export_lead	Alle Passwörter und Archiv-Fingerabdrücke werden Ende-zu-Ende-verschlüsselt in einer .rzvault-Datei gespeichert.
+vault_import_title	Verschlüsselten Tresor importieren
+vault_import_lead	Gib die Passphrase ein, um die .rzvault-Datei zu entschlüsseln und mit dem lokalen Passwortbuch zusammenzuführen.
+vault_passphrase	Tresor-Passphrase
+vault_passphrase_confirm	Passphrase bestätigen
+vault_passphrase_hint	Bewahre diese Passphrase sicher auf; vergessene Passphrasen können nicht wiederhergestellt werden.
+vault_passphrase_required	Gib eine Tresor-Passphrase ein.
+vault_passphrase_mismatch	Die Passphrasen stimmen nicht überein.
+vault_export_done	{count} verschlüsselte Einträge exportiert.
+vault_import_done	Import abgeschlossen: {added} hinzugefügt, {updated} aktualisiert, {removed} entfernt.
+vault_wrong_passphrase	Falsche Tresor-Passphrase oder beschädigte Tresordatei.
+vault_transfer_failed	Tresorvorgang fehlgeschlagen: {detail}
+vault_sync_settings	Cloud-Sync…
+vault_sync_now	Jetzt synchronisieren
+vault_syncing	Synchronisiere…
+vault_sync_title	Verschlüsselter WebDAV-Sync
+vault_sync_lead	Dein Passwortbuch wird lokal Ende-zu-Ende-verschlüsselt, bevor es auf deinen eigenen WebDAV-Speicher (z. B. Jianguoyun, Nextcloud oder eigenen Server) hochgeladen wird. RustZIP betreibt keine Konten und sieht deine Geheimnisse nie.
+vault_sync_enable	WebDAV-Cloud-Sync aktivieren
+vault_sync_enable_hint	Synchronisiere dein verschlüsseltes Passwortbuch über deinen eigenen HTTPS-WebDAV-Speicher.
+vault_sync_auto	Automatischer Hintergrund-Sync
+vault_sync_auto_hint	Beim Start sowie nach Passwortänderungen automatisch im Hintergrund abgleichen.
+vault_sync_url	WebDAV-URL (HTTPS)
+vault_sync_url_placeholder	https://dav.jianguoyun.com/dav/
+vault_sync_username	Benutzername
+vault_sync_password	WebDAV- / App-Passwort
+vault_sync_remote_path	Remote-Pfad des Tresors
+vault_sync_passphrase	Sync-Verschlüsselungs-Passphrase
+vault_sync_credentials_hint	WebDAV-Passwort und Sync-Passphrase bleiben im System-Schlüsselbund und landen nie in Einstellungsdateien. Verwende auf allen Geräten dieselbe Passphrase.
+vault_sync_test	Verbindung testen
+vault_sync_testing	Teste…
+vault_sync_test_ok	Verbindung erfolgreich. Bereit zur Synchronisierung.
+vault_sync_done	Cloud-Sync abgeschlossen: {total} Einträge ({added} hinzugefügt, {updated} aktualisiert, {removed} entfernt).
+vault_sync_status_synced	WebDAV-Sync aktiv · Zuletzt synchronisiert: {time}
+vault_sync_status_ready	WebDAV-Sync aktiv · Noch nicht synchronisiert
+vault_sync_err_config	Unvollständige oder ungültige Sync-Konfiguration (HTTPS erforderlich, keine Zugangsdaten in der URL).
+vault_sync_err_auth	WebDAV-Authentifizierung fehlgeschlagen. Prüfe Benutzername und App-Passwort.
+vault_sync_err_rate	WebDAV-Server-Ratenlimit erreicht. Bitte später erneut versuchen.
+vault_sync_err_passphrase	Entschlüsselung fehlgeschlagen: Sync-Passphrase stimmt auf den Geräten nicht überein.
+vault_sync_err_corrupt	Die entfernte Tresordatei ist beschädigt oder nicht unterstützt.
+vault_sync_err_limit	Der entfernte Tresor überschreitet das 4-MiB-Sicherheitslimit.
+vault_sync_err_conflict	Der entfernte Tresor wurde zeitgleich von einem anderen Gerät geändert. Klicke auf Jetzt synchronisieren.
+vault_sync_err_network	Netzwerkverbindung fehlgeschlagen. Prüfe Serveradresse und Verbindung.
+settings_password_sync	Passwort-Cloud-Sync & Sicherung…
+password_fingerprint_hint	Speichert automatisch Inhalts-Fingerabdrücke und Dateinamen, sodass Passwörter auch nach Umbenennen oder Sync gefunden werden.

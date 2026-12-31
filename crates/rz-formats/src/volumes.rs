@@ -1032,38 +1032,86 @@ pub fn zip_volume_paths(path: &Path) -> Result<Option<Vec<PathBuf>>> {
 }
 
 pub fn sevenz_volume_paths(path: &Path) -> Result<Option<Vec<PathBuf>>> {
+    numbered_volume_paths(path, &[".7z"], "7z")
+}
+
+/// Detects 7-Zip-style byte-split ZIP volumes (`archive.zip.001`, `.zip.002`, ...).
+pub fn zip_numbered_volume_paths(path: &Path) -> Result<Option<Vec<PathBuf>>> {
+    numbered_volume_paths(path, &[".zip"], "ZIP")
+}
+
+/// Detects byte-split tar / compressed-tar volumes (`archive.tar.001`, `.tar.gz.001`, ...).
+pub fn tar_volume_paths(path: &Path) -> Result<Option<(Vec<PathBuf>, crate::Compression)>> {
+    use crate::Compression;
+    const TAR_SUFFIXES: [(&[&str], Compression); 6] = [
+        (&[".tar.gz", ".tgz"], Compression::Gzip),
+        (&[".tar.xz", ".txz"], Compression::Xz),
+        (&[".tar.zst", ".tar.zstd", ".tzst"], Compression::Zstd),
+        (&[".tar.bz2", ".tbz2", ".tbz"], Compression::Bzip2),
+        (&[".tar.lz4"], Compression::Lz4),
+        (&[".tar"], Compression::None),
+    ];
+    for (suffixes, comp) in TAR_SUFFIXES {
+        if let Some(paths) = numbered_volume_paths(path, suffixes, "tar")? {
+            return Ok(Some((paths, comp)));
+        }
+    }
+    Ok(None)
+}
+
+fn numbered_volume_paths(
+    path: &Path,
+    suffixes: &[&str],
+    label: &str,
+) -> Result<Option<Vec<PathBuf>>> {
     let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
         return Ok(None);
     };
     let lower = name.to_ascii_lowercase();
-    let (base, requested_index) = if lower.ends_with(".7z") {
-        (path.to_path_buf(), None)
-    } else if let Some(marker) = lower.rfind(".7z.") {
-        let suffix = &lower[marker + 4..];
-        if suffix.len() != 3 || !suffix.bytes().all(|b| b.is_ascii_digit()) {
-            return Ok(None);
+    let mut matched: Option<(PathBuf, Option<u32>)> = None;
+    for suffix in suffixes {
+        if lower.ends_with(suffix) {
+            matched = Some((path.to_path_buf(), None));
+            break;
         }
-        let index = suffix
-            .parse::<u32>()
-            .map_err(|_| Error::Corrupt("invalid 7z volume number".into()))?;
-        (path.with_file_name(&name[..name.len() - 4]), Some(index))
-    } else {
+        let marker = format!("{suffix}.");
+        if let Some(pos) = lower.rfind(&marker) {
+            let digits = &lower[pos + marker.len()..];
+            if digits.len() == 3 && digits.bytes().all(|b| b.is_ascii_digit()) {
+                let index = digits
+                    .parse::<u32>()
+                    .map_err(|_| Error::Corrupt(format!("invalid {label} volume number")))?;
+                if index == 0 {
+                    return Ok(None);
+                }
+                matched = Some((path.with_file_name(&name[..name.len() - 4]), Some(index)));
+                break;
+            }
+        }
+    }
+    let Some((base, requested_index)) = matched else {
         return Ok(None);
     };
-    let first = with_sevenz_part(&base, 1)?;
+    // If the user opened an existing unsplit base file (e.g. `archive.zip`), only treat it
+    // as a split volume set when `archive.zip.001` exists alongside it.
+    let first = with_numbered_part(&base, 1, label)?;
     if !first.is_file() {
         if requested_index.is_some_and(|index| index != 1) {
-            return Err(Error::Corrupt("7z volume 1 (.001) is missing".into()));
+            return Err(Error::Corrupt(format!(
+                "{label} volume 1 (.001) is missing"
+            )));
         }
         return Ok(None);
     }
     let mut paths = Vec::new();
     for index in 1u32..=65_535 {
-        let part = with_sevenz_part(&base, index)?;
+        let part = with_numbered_part(&base, index, label)?;
         if !part.is_file() {
-            let later = with_sevenz_part(&base, index + 1)?;
-            if later.is_file() {
-                return Err(Error::Corrupt(format!("7z volume {index:03} is missing")));
+            let later = with_numbered_part(&base, index + 1, label)?;
+            if later.is_file() || requested_index.is_some_and(|req| req >= index) {
+                return Err(Error::Corrupt(format!(
+                    "{label} volume {index:03} is missing"
+                )));
             }
             break;
         }
@@ -1072,10 +1120,10 @@ pub fn sevenz_volume_paths(path: &Path) -> Result<Option<Vec<PathBuf>>> {
     Ok(Some(paths))
 }
 
-fn with_sevenz_part(base: &Path, index: u32) -> Result<PathBuf> {
+fn with_numbered_part(base: &Path, index: u32, label: &str) -> Result<PathBuf> {
     let mut name = base
         .file_name()
-        .ok_or_else(|| Error::Corrupt("invalid 7z volume name".into()))?
+        .ok_or_else(|| Error::Corrupt(format!("invalid {label} volume name")))?
         .to_os_string();
     name.push(format!(".{index:03}"));
     Ok(base.with_file_name(name))

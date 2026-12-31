@@ -29,6 +29,14 @@ pub struct Dialog {
 
 impl Dialog {
     pub fn render(self, p: &Palette) -> AnyElement {
+        self.render_inner(p, false)
+    }
+
+    pub fn render_settings(self, p: &Palette) -> AnyElement {
+        self.render_inner(p, true)
+    }
+
+    fn render_inner(self, p: &Palette, fixed_body: bool) -> AnyElement {
         let (tint, ink) = match self.tone {
             Tone::Danger => (p.danger.opacity(0.12), p.danger),
             Tone::Neutral => (p.accent_soft, p.accent),
@@ -37,17 +45,25 @@ impl Dialog {
         // The heading and the buttons stay put; a tall body scrolls between them.
         v_flex()
             .min_h_0()
+            .when(fixed_body, |d| d.h_full())
             .child(
                 h_flex()
                     .flex_none()
-                    .gap_4()
-                    .items_start()
+                    .when(fixed_body, |d| d.gap_3().items_center())
+                    .when(!fixed_body, |d| d.gap_4().items_start())
                     .px_5()
-                    .pt_5()
-                    .pb(px(if has_body { 16. } else { 20. }))
+                    .pt(px(if fixed_body { 12. } else { 20. }))
+                    .pb(px(if fixed_body {
+                        12.
+                    } else if has_body {
+                        16.
+                    } else {
+                        20.
+                    }))
+                    .when(fixed_body, |d| d.border_b_1().border_color(p.line))
                     .child(
                         div()
-                            .size(px(40.))
+                            .size(px(if fixed_body { 32. } else { 40. }))
                             .flex_none()
                             .rounded(px(12.))
                             .flex()
@@ -80,9 +96,8 @@ impl Dialog {
                         .id("dialog-body")
                         .flex_1()
                         .min_h_0()
-                        .overflow_y_scroll()
-                        .px_5()
-                        .pb_5()
+                        .when(!fixed_body, |d| d.overflow_y_scroll())
+                        .when(!fixed_body, |d| d.px_5().pb_5())
                         .child(body),
                 )
             })

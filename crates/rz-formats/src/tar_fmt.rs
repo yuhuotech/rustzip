@@ -49,7 +49,7 @@ impl Read for ListingReader<'_> {
 /// tar is a sequential format. `entries` and `for_each` each make one pass over
 /// the file; `open` rescans, so bulk work should go through `for_each`.
 pub struct TarReader {
-    path: PathBuf,
+    paths: Vec<PathBuf>,
     comp: Compression,
     decode_threads: usize,
     memory_budget: u64,
@@ -58,7 +58,16 @@ pub struct TarReader {
 impl TarReader {
     pub fn new(path: &Path, comp: Compression) -> Self {
         Self {
-            path: path.to_path_buf(),
+            paths: vec![path.to_path_buf()],
+            comp,
+            decode_threads: resolve_threads(0),
+            memory_budget: crate::codec::DEFAULT_DECODE_MEMORY_BUDGET,
+        }
+    }
+
+    pub fn new_volumes(paths: Vec<PathBuf>, comp: Compression) -> Self {
+        Self {
+            paths,
             comp,
             decode_threads: resolve_threads(0),
             memory_budget: crate::codec::DEFAULT_DECODE_MEMORY_BUDGET,
@@ -66,11 +75,21 @@ impl TarReader {
     }
 
     fn stream(&self) -> Result<Box<dyn Read + Send>> {
-        self.comp.reader_with_options(
-            File::open(&self.path)?,
-            self.decode_threads,
-            self.memory_budget,
-        )
+        if self.paths.len() == 1 {
+            self.comp.reader_with_options(
+                File::open(&self.paths[0])?,
+                self.decode_threads,
+                self.memory_budget,
+            )
+        } else {
+            let multipart = crate::volumes::MultipartReader::open(
+                &self.paths,
+                0,
+                std::collections::BTreeMap::new(),
+            )?;
+            self.comp
+                .reader_from_read(multipart, self.decode_threads, self.memory_budget)
+        }
     }
 }
 
@@ -78,14 +97,38 @@ fn corrupt(e: std::io::Error) -> Error {
     Error::Corrupt(e.to_string())
 }
 
-fn describe<R: Read>(index: usize, item: &tar::Entry<'_, R>) -> Result<Entry> {
+fn tar_method_name(comp: Compression) -> Option<String> {
+    Some(
+        match comp {
+            Compression::None => "Store",
+            Compression::Gzip => "Gzip",
+            Compression::Xz => "XZ",
+            Compression::Zstd => "Zstd",
+            Compression::Bzip2 => "BZip2",
+            Compression::Lz4 => "LZ4",
+        }
+        .into(),
+    )
+}
+
+fn describe<R: Read>(index: usize, item: &tar::Entry<'_, R>, comp: Compression) -> Result<Entry> {
     let header = item.header();
-    let kind = match header.entry_type() {
+    let entry_type = header.entry_type();
+    let kind = match entry_type {
         t if t.is_dir() => EntryKind::Dir,
         t if t.is_symlink() || t.is_hard_link() => EntryKind::Symlink,
         t if t.is_file() || t.is_contiguous() => EntryKind::File,
         // Devices, FIFOs and metadata records are never extracted.
         _ => EntryKind::Symlink,
+    };
+    let link_target = if entry_type.is_symlink() {
+        item.link_name()
+            .ok()
+            .flatten()
+            .map(|p| p.to_string_lossy().into_owned())
+            .filter(|s| !s.is_empty() && !s.contains('\0'))
+    } else {
+        None
     };
     let path = item
         .path()
@@ -101,6 +144,9 @@ fn describe<R: Read>(index: usize, item: &tar::Entry<'_, R>) -> Result<Entry> {
         modified: header.mtime().ok().and_then(|t| i64::try_from(t).ok()),
         encrypted: false,
         unix_mode: header.mode().ok(),
+        link_target,
+        method: tar_method_name(comp),
+        crc32: None,
     })
 }
 
@@ -166,7 +212,7 @@ impl ArchiveReader for TarReader {
                     corrupt(error)
                 }
             })?;
-            let entry = describe(index, &item)?;
+            let entry = describe(index, &item, self.comp)?;
             out.push(entry);
             entries_seen.store(index as u64 + 1, Ordering::Relaxed);
         }
@@ -194,7 +240,7 @@ impl ArchiveReader for TarReader {
         let mut archive = tar::Archive::new(self.stream()?);
         for (index, item) in archive.entries().map_err(corrupt)?.enumerate() {
             let mut item = item.map_err(corrupt)?;
-            let entry = describe(index, &item)?;
+            let entry = describe(index, &item, self.comp)?;
             visit(&entry, &mut item)?;
         }
         Ok(())
@@ -249,6 +295,17 @@ impl ArchiveWriter for TarOut {
         let name = format!("{}/", e.name.trim_end_matches('/'));
         self.builder
             .append_data(&mut h, name, std::io::empty())
+            .map_err(Error::Io)
+    }
+
+    fn add_symlink(&mut self, e: &NewEntry, target: &str) -> Result<()> {
+        let mut h = tar::Header::new_gnu();
+        h.set_entry_type(tar::EntryType::Symlink);
+        h.set_size(0);
+        h.set_mode(0o777);
+        h.set_mtime(e.modified.and_then(|t| u64::try_from(t).ok()).unwrap_or(0));
+        self.builder
+            .append_link(&mut h, &e.name, target)
             .map_err(Error::Io)
     }
 

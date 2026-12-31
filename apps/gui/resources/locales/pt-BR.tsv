@@ -332,6 +332,10 @@ language_ar	Árabe
 language_pt	Português
 language_ru	Russo
 settings_title	Configurações
+settings_section_general	Geral
+settings_section_archive	Arquivos compactados
+settings_section_privacy	Privacidade e segurança
+settings_section_updates	Atualizações
 settings_hint	As alterações são salvas imediatamente.
 settings_done	Concluído
 settings_appearance	Aparência
@@ -393,3 +397,131 @@ compare_changed	Conteúdo alterado
 compare_type_changed	Tipo alterado
 compare_not_compared	Destino do link não comparado
 compare_more	Há mais {count} diferenças não exibidas (limite de 500 itens)
+settings_default_format	Formato de arquivo padrão
+settings_default_level	Nível de compactação padrão
+settings_threads	Threads padrão
+settings_threads_auto	Automático
+settings_symlinks	Links simbólicos
+settings_symlinks_skip	Ignorar
+settings_symlinks_preserve	Manter links seguros
+settings_symlinks_follow	Seguir destinos
+settings_scan_duplicates	Verificar duplicados antes de compactar
+settings_scan_duplicates_hint	Detecta arquivos idênticos por hash de conteúdo antes de criar o arquivo.
+settings_bomb_limits	Limites contra bombas de compactação
+settings_max_ratio	Taxa máxima
+settings_ratio_above	Verificar acima de
+settings_max_total	Tamanho máximo extraído
+settings_current_version	Versão atual: {version}
+update_check_now	Verificar atualizações agora
+update_checking	Verificando atualizações…
+update_up_to_date	Você já está usando a versão mais recente.
+update_available_detail	Atualização {version} disponível
+update_install_now	Baixar e instalar
+update_notes	Notas da versão
+about_button	Sobre o RustZIP e licenças…
+about_title	Sobre o RustZIP
+about_subtitle	Versão {version} · Licença: MIT OR Apache-2.0
+about_components	Principais componentes open source: Rust, GPUI Kit, zip, sevenz-rust2, flate2, zstd, liblzma, bzip2, lz4_flex, hayro, symphonia, rodio, libarchive. A extração RAR opcional somente leitura usa unRAR e nunca cria arquivos RAR.
+compress_output_dir	Salvar em
+compress_change_dir	Alterar…
+compress_sources_label	Itens para compactar ({count})
+compress_add_files	Adicionar arquivos…
+compress_add_folder	Adicionar pasta…
+compress_advanced	Opções avançadas
+compress_method	Método de compactação
+compress_method_auto	Automático
+compress_encrypt_headers	Criptografar nomes de arquivos (7z)
+compress_exclude_label	Padrões de exclusão (separados por vírgula, ex. .DS_Store, .git, node_modules/**)
+compress_comment_label	Comentário do arquivo (ZIP)
+compress_skip_duplicates	Ignorar verificação de duplicados desta vez
+compress_delete_sources	Verificar arquivo e mover origens para a Lixeira
+compress_delete_sources_warn	As origens só são movidas para a Lixeira após o arquivo ser gravado e verificado por completo.
+compress_estimate	Origem {size} ({files} arquivos) · saída estimada ~{est}
+compress_delete_confirm_title	Mover origens para a Lixeira após verificar?
+compress_delete_confirm_lead	Após a verificação do arquivo, {count} itens de origem serão movidos para a Lixeira.
+compress_trashed_sources	Arquivo verificado; itens de origem movidos para a Lixeira.
+toolbar_tree	Árvore de pastas
+toolbar_more	Mais
+action_new_folder	Nova pasta…
+action_move_to	Mover para pasta…
+action_archive_comment	Comentário do arquivo…
+action_change_password	Alterar / remover senha…
+action_hash_entry	Calcular soma de verificação…
+action_extract_each	Extrair cada um em sua pasta ({count})
+tree_root	Raiz
+detail_method	Método
+detail_crc32	CRC32
+detail_link_target	Destino do link
+detail_solid	Arquivo sólido
+detail_comment	Comentário
+dialog_mkdir_title	Nova pasta no arquivo
+dialog_mkdir_hint	Digite um nome de pasta ou caminho relativo (ex.: docs/2026).
+dialog_move_title	Mover entradas para pasta
+dialog_move_hint	Digite o caminho de destino (vazio para a raiz) ou escolha uma pasta abaixo.
+dialog_comment_title	Comentário do arquivo ZIP
+dialog_comment_hint	Salvar atualiza o comentário; deixe vazio para limpá-lo.
+dialog_change_pw_title	Alterar ou remover senha
+dialog_change_pw_hint	Digite uma nova senha para recriptografar o arquivo ou deixe em branco para remover a criptografia.
+hash_verify_title	Soma de verificação da entrada
+hash_verify_placeholder	Cole o valor hexadecimal esperado de CRC32 / SHA-256 / BLAKE3…
+hash_verify_match	Corresponde ({algo})
+hash_verify_mismatch	Não corresponde
+preview_expand	Ampliar pré-visualização (Espaço)
+preview_page	Página {page} / {total}
+preview_prev_page	Anterior
+preview_next_page	Próxima
+audio_pause	Pausar
+audio_resume	Retomar
+compare_pick_file	Escolher outro arquivo compactado…
+compare_text_diff	Ver diff
+compare_diff_loading	Carregando diff de texto…
+compare_diff_unavailable	Não é possível exibir diff de texto para esta entrada.
+compare_extract_diffs	Extrair arquivos diferentes…
+compare_no_extractable	Não há arquivos adicionados ou alterados para extrair do arquivo à direita.
+vault_export	Exportar cofre…
+vault_import	Importar cofre…
+vault_export_title	Exportar cofre criptografado
+vault_export_lead	Todas as senhas e impressões digitais dos arquivos serão salvas em um arquivo .rzvault criptografado de ponta a ponta.
+vault_import_title	Importar cofre criptografado
+vault_import_lead	Digite a frase-senha para descriptografar o arquivo .rzvault e mesclá-lo com seu caderno local.
+vault_passphrase	Frase-senha do cofre
+vault_passphrase_confirm	Confirmar frase-senha
+vault_passphrase_hint	Guarde esta frase-senha com segurança; não é possível recuperá-la se esquecer.
+vault_passphrase_required	Digite uma frase-senha para o cofre.
+vault_passphrase_mismatch	As frases-senha não coincidem.
+vault_export_done	{count} entradas criptografadas exportadas.
+vault_import_done	Importação concluída: {added} adicionadas, {updated} atualizadas, {removed} removidas.
+vault_wrong_passphrase	Frase-senha incorreta ou arquivo de cofre danificado.
+vault_transfer_failed	Falha na operação do cofre: {detail}
+vault_sync_settings	Sincronização…
+vault_sync_now	Sincronizar agora
+vault_syncing	Sincronizando…
+vault_sync_title	Sincronização WebDAV criptografada
+vault_sync_lead	Seu caderno de senhas é criptografado localmente de ponta a ponta antes de ser enviado ao seu próprio WebDAV (como Jianguoyun, Nextcloud ou servidor próprio). O RustZIP não hospeda contas nem vê seus segredos.
+vault_sync_enable	Ativar sincronização WebDAV
+vault_sync_enable_hint	Sincronize seu caderno criptografado entre dispositivos usando seu próprio armazenamento WebDAV HTTPS.
+vault_sync_auto	Sincronização automática em segundo plano
+vault_sync_auto_hint	Baixa e mescla automaticamente ao iniciar e após alterar senhas.
+vault_sync_url	URL WebDAV (HTTPS)
+vault_sync_url_placeholder	https://dav.jianguoyun.com/dav/
+vault_sync_username	Usuário
+vault_sync_password	Senha WebDAV / de aplicativo
+vault_sync_remote_path	Caminho remoto do cofre
+vault_sync_passphrase	Frase-senha mestra de sincronização
+vault_sync_credentials_hint	Sua senha WebDAV e a frase de sincronização ficam apenas no chaveiro do sistema e nunca em arquivos de configuração. Use a mesma frase em todos os dispositivos.
+vault_sync_test	Testar conexão
+vault_sync_testing	Testando…
+vault_sync_test_ok	Conexão bem-sucedida. Pronto para sincronizar.
+vault_sync_done	Sincronização concluída: {total} entradas ({added} adicionadas, {updated} atualizadas, {removed} removidas).
+vault_sync_status_synced	Sincronização WebDAV ativa · Última sincronização: {time}
+vault_sync_status_ready	Sincronização WebDAV ativa · Ainda não sincronizado
+vault_sync_err_config	Configuração de sincronização incompleta ou inválida (HTTPS é obrigatório e sem credenciais na URL).
+vault_sync_err_auth	Falha na autenticação WebDAV. Verifique o usuário e a senha de aplicativo.
+vault_sync_err_rate	Limite de requisições do servidor WebDAV atingido. Tente novamente mais tarde.
+vault_sync_err_passphrase	Falha ao descriptografar o cofre remoto: a frase de sincronização não corresponde entre dispositivos.
+vault_sync_err_corrupt	O arquivo de cofre remoto está danificado ou usa um formato sem suporte.
+vault_sync_err_limit	O cofre remoto excede o limite de segurança de 4 MiB.
+vault_sync_err_conflict	O cofre remoto foi alterado por outro dispositivo. Clique em Sincronizar agora para tentar novamente.
+vault_sync_err_network	Falha na conexão de rede. Verifique o endereço do servidor e sua conexão.
+settings_password_sync	Sincronização e backup de senhas…
+password_fingerprint_hint	Registra automaticamente impressões digitais de conteúdo e nomes dos arquivos para encontrar senhas mesmo após renomear ou sincronizar.

@@ -332,6 +332,10 @@ language_ar	アラビア語
 language_pt	ポルトガル語
 language_ru	ロシア語
 settings_title	設定
+settings_section_general	一般
+settings_section_archive	圧縮と解凍
+settings_section_privacy	プライバシーと安全
+settings_section_updates	アップデート
 settings_hint	変更はすぐに保存されます。
 settings_done	完了
 settings_appearance	外観
@@ -393,3 +397,131 @@ compare_changed	内容変更
 compare_type_changed	種類変更
 compare_not_compared	シンボリックリンクのリンク先は未比較
 compare_more	ほかに {count} 件の差分があります（表示上限は500件）
+settings_default_format	既定のアーカイブ形式
+settings_default_level	既定の圧縮レベル
+settings_threads	既定のスレッド数
+settings_threads_auto	自動
+settings_symlinks	シンボリックリンクの扱い
+settings_symlinks_skip	スキップ
+settings_symlinks_preserve	安全なリンクを保持
+settings_symlinks_follow	リンク先を展開して格納
+settings_scan_duplicates	圧縮前に重複ファイルを検査
+settings_scan_duplicates_hint	アーカイブ作成前に内容ハッシュで重複ファイルを検出し通知します。
+settings_bomb_limits	圧縮ボム対策の上限
+settings_max_ratio	最大圧縮率
+settings_ratio_above	検査しきい値
+settings_max_total	1回の最大展開サイズ
+settings_current_version	現在のバージョン：{version}
+update_check_now	今すぐ更新を確認
+update_checking	更新を確認中…
+update_up_to_date	最新バージョンです。
+update_available_detail	新しいバージョン {version} が利用可能です
+update_install_now	ダウンロードしてインストール
+update_notes	リリースノート
+about_button	RustZIP とライセンスについて…
+about_title	RustZIP について
+about_subtitle	バージョン {version} · ライセンス：MIT OR Apache-2.0
+about_components	主なオープンソース構成：Rust、GPUI Kit、zip、sevenz-rust2、flate2、zstd、liblzma、bzip2、lz4_flex、hayro、symphonia、rodio、libarchive。任意の RAR 読み取り専用展開には unRAR を使用し、RAR 作成は行いません。
+compress_output_dir	保存先
+compress_change_dir	変更…
+compress_sources_label	圧縮対象（{count} 件）
+compress_add_files	ファイルを追加…
+compress_add_folder	フォルダを追加…
+compress_advanced	詳細オプション
+compress_method	圧縮方式
+compress_method_auto	自動
+compress_encrypt_headers	ファイル名を暗号化（7z）
+compress_exclude_label	除外パターン（カンマ区切り、例：.DS_Store, .git, node_modules/**）
+compress_comment_label	アーカイブコメント（ZIP）
+compress_skip_duplicates	今回は重複検査をスキップ
+compress_delete_sources	検証後に元ファイルをゴミ箱へ移動
+compress_delete_sources_warn	アーカイブの書き込みと全体検証が完了した後にのみ、元ファイルをゴミ箱へ移動します。
+compress_estimate	入力 {size}（{files} ファイル）· 推定出力 約 {est}
+compress_delete_confirm_title	検証後に元ファイルをゴミ箱へ移動しますか？
+compress_delete_confirm_lead	アーカイブ検証完了後、選択した {count} 件の元項目をゴミ箱へ移動します。
+compress_trashed_sources	アーカイブ検証が完了し、元ファイルをゴミ箱へ移動しました。
+toolbar_tree	フォルダツリー
+toolbar_more	その他
+action_new_folder	新規フォルダ…
+action_move_to	フォルダへ移動…
+action_archive_comment	アーカイブコメント…
+action_change_password	パスワード変更 / 解除…
+action_hash_entry	ハッシュ値を計算…
+action_extract_each	それぞれ個別のフォルダへ展開（{count} 件）
+tree_root	ルート
+detail_method	圧縮方式
+detail_crc32	CRC32
+detail_link_target	リンク先
+detail_solid	ソリッド書庫
+detail_comment	コメント
+dialog_mkdir_title	アーカイブ内にフォルダを作成
+dialog_mkdir_hint	フォルダ名または相対パスを入力してください（例：docs/2026）。
+dialog_move_title	項目をフォルダへ移動
+dialog_move_hint	移動先フォルダパスを入力（空欄でルート）または下の既存フォルダを選択してください。
+dialog_comment_title	ZIP アーカイブコメント
+dialog_comment_hint	保存するとアーカイブコメントを更新します。空欄にすると削除します。
+dialog_change_pw_title	パスワードの変更または解除
+dialog_change_pw_hint	新しいパスワードを入力すると再暗号化します。空欄にすると暗号化を解除します。
+hash_verify_title	エントリのチェックサムと照合
+hash_verify_placeholder	期待される CRC32 / SHA-256 / BLAKE3 の16進値を貼り付けて照合…
+hash_verify_match	一致（{algo}）
+hash_verify_mismatch	不一致
+preview_expand	プレビューを拡大（Space）
+preview_page	{page} / {total} ページ
+preview_prev_page	前のページ
+preview_next_page	次のページ
+audio_pause	一時停止
+audio_resume	再開
+compare_pick_file	別のアーカイブファイルを選択…
+compare_text_diff	テキスト差分を表示
+compare_diff_loading	テキスト差分を読み込み中…
+compare_diff_unavailable	このエントリはテキスト差分を表示できません。
+compare_extract_diffs	差分ファイルを展開…
+compare_no_extractable	右側のアーカイブから展開できる追加・変更ファイルがありません。
+vault_export	保管庫を書き出し…
+vault_import	保管庫を読み込み…
+vault_export_title	暗号化パスワード保管庫を書き出し
+vault_export_lead	すべてのパスワードとアーカイブ指紋はエンドツーエンド暗号化された .rzvault ファイルに保存されます。
+vault_import_title	暗号化パスワード保管庫を読み込み
+vault_import_lead	パスフレーズを入力して .rzvault ファイルを復号し、ローカルのパスワード帳とマージします。
+vault_passphrase	保管庫パスフレーズ
+vault_passphrase_confirm	パスフレーズを確認
+vault_passphrase_hint	このパスフレーズを忘れると暗号化データから復元できません。大切に保管してください。
+vault_passphrase_required	保管庫のパスフレーズを入力してください。
+vault_passphrase_mismatch	確認用パスフレーズが一致しません。
+vault_export_done	{count} 件の暗号化パスワードを書き出しました。
+vault_import_done	読み込み完了：追加 {added}、更新 {updated}、削除 {removed}。
+vault_wrong_passphrase	パスフレーズが正しくないか、ファイルが破損しています。
+vault_transfer_failed	保管庫の操作に失敗しました：{detail}
+vault_sync_settings	クラウド同期…
+vault_sync_now	今すぐ同期
+vault_syncing	同期中…
+vault_sync_title	暗号化 WebDAV 同期
+vault_sync_lead	パスワード帳はローカルでエンドツーエンド暗号化されてから、ご自身の WebDAV（堅果雲・Nextcloud・自前サーバーなど）へ保存されます。RustZIP がアカウントや秘密情報を保持することはありません。
+vault_sync_enable	WebDAV クラウド同期を有効化
+vault_sync_enable_hint	ご自身の HTTPS WebDAV ストレージを使って複数端末間で暗号化パスワード帳を同期します。
+vault_sync_auto	バックグラウンド自動同期
+vault_sync_auto_hint	起動時やパスワード変更後に自動で取得・マージします。
+vault_sync_url	WebDAV URL（HTTPS）
+vault_sync_url_placeholder	https://dav.jianguoyun.com/dav/
+vault_sync_username	ユーザー名
+vault_sync_password	WebDAV / アプリパスワード
+vault_sync_remote_path	リモート保管庫パス
+vault_sync_passphrase	同期暗号化パスフレーズ
+vault_sync_credentials_hint	WebDAV パスワードと同期パスフレーズは OS キーチェーンにのみ保存され、設定ファイルには書き込まれません。全端末で同じパスフレーズを使用してください。
+vault_sync_test	接続テスト
+vault_sync_testing	テスト中…
+vault_sync_test_ok	接続に成功しました。同期できます。
+vault_sync_done	クラウド同期完了：全 {total} 件（追加 {added}、更新 {updated}、削除 {removed}）。
+vault_sync_status_synced	WebDAV 同期オン · 最終同期：{time}
+vault_sync_status_ready	WebDAV 同期オン · 未同期
+vault_sync_err_config	同期設定が不完全または無効です（HTTPS が必須で、URL に認証情報を含めないでください）。
+vault_sync_err_auth	WebDAV 認証に失敗しました。ユーザー名とアプリパスワードを確認してください。
+vault_sync_err_rate	WebDAV サーバーの回数制限に達しました。しばらく待ってから再試行してください。
+vault_sync_err_passphrase	リモート保管庫の復号に失敗しました。各端末の同期パスフレーズが一致しているか確認してください。
+vault_sync_err_corrupt	リモート保管庫ファイルが破損しているか未対応形式です。
+vault_sync_err_limit	リモート保管庫が 4 MiB の安全上限を超えています。
+vault_sync_err_conflict	他の端末が同時に更新しました。「今すぐ同期」で再試行してください。
+vault_sync_err_network	ネットワーク接続に失敗しました。アドレスと接続状況を確認してください。
+settings_password_sync	パスワード同期と暗号化バックアップ…
+password_fingerprint_hint	アーカイブの内容指紋とファイル名を自動記録し、名前変更や端末間同期後も自動でパスワードを照合します。

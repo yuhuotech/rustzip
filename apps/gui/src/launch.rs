@@ -8,49 +8,135 @@ use url::Url;
 const MAX_ACTION_PATHS: usize = 4096;
 const MAX_SYSTEM_URL_BYTES: usize = 1_048_576;
 
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Launch {
     /// Archives to browse.
     pub open: Vec<PathBuf>,
     /// Archives to extract next to themselves, without opening a window of choices
     /// (the file manager's "Extract here").
     pub extract_here: Vec<PathBuf>,
+    /// Archives to extract each into a sibling folder named after the archive.
+    pub extract_named: Vec<PathBuf>,
+    /// Archives to extract after prompting the user for a destination folder.
+    pub extract_to: Vec<PathBuf>,
     /// Files and folders to put into a new archive (the file manager's "Compress").
     pub compress: Vec<PathBuf>,
 }
 
 impl Launch {
     pub fn is_empty(&self) -> bool {
-        self.open.is_empty() && self.extract_here.is_empty() && self.compress.is_empty()
+        self.open.is_empty()
+            && self.extract_here.is_empty()
+            && self.extract_named.is_empty()
+            && self.extract_to.is_empty()
+            && self.compress.is_empty()
     }
 
     pub fn extend(&mut self, other: Self) {
         self.open.extend(other.open);
         self.extract_here.extend(other.extract_here);
-        self.compress.extend(other.compress);
+        self.extract_named.extend(other.extract_named);
+        self.extract_to.extend(other.extract_to);
+        for p in other.compress {
+            if !self.compress.contains(&p) {
+                self.compress.push(p);
+            }
+        }
+    }
+
+    /// Serializes this launch request into a bounded, line-delimited UTF-8 IPC payload.
+    /// Empty launches encode to a single `"A\n"` activation marker so a bare second launch
+    /// still raises the existing window.
+    pub fn encode_ipc(&self) -> Vec<u8> {
+        let mut out = String::new();
+        let mut push_paths = |tag: char, paths: &[PathBuf]| {
+            for path in paths.iter().take(MAX_ACTION_PATHS) {
+                let s = path.to_string_lossy();
+                if !s.contains(['\n', '\r', '\0']) {
+                    out.push(tag);
+                    out.push('\t');
+                    out.push_str(&s);
+                    out.push('\n');
+                }
+            }
+        };
+        push_paths('O', &self.open);
+        push_paths('H', &self.extract_here);
+        push_paths('N', &self.extract_named);
+        push_paths('T', &self.extract_to);
+        push_paths('C', &self.compress);
+        if out.is_empty() {
+            out.push_str("A\n");
+        }
+        out.into_bytes()
+    }
+
+    /// Decodes a payload produced by [`Self::encode_ipc`]. Returns `None` on malformed input.
+    pub fn decode_ipc(bytes: &[u8]) -> Option<Self> {
+        if bytes.is_empty() || bytes.len() > MAX_SYSTEM_URL_BYTES {
+            return None;
+        }
+        let text = std::str::from_utf8(bytes).ok()?;
+        let mut launch = Self::default();
+        let mut count = 0usize;
+        for line in text.lines() {
+            if line == "A" {
+                continue;
+            }
+            if count >= MAX_ACTION_PATHS {
+                break;
+            }
+            let (tag, raw_path) = line.split_once('\t')?;
+            if raw_path.is_empty() || raw_path.chars().any(char::is_control) {
+                return None;
+            }
+            let path = PathBuf::from(raw_path);
+            match tag {
+                "O" if path.is_file() => launch.open.push(path),
+                "H" if path.is_file() => launch.extract_here.push(path),
+                "N" if path.is_file() => launch.extract_named.push(path),
+                "T" if path.is_file() => launch.extract_to.push(path),
+                "C" if path.exists() => {
+                    if !launch.compress.contains(&path) {
+                        launch.compress.push(path);
+                    }
+                }
+                "O" | "H" | "N" | "T" | "C" => {}
+                _ => return None,
+            }
+            count += 1;
+        }
+        Some(launch)
     }
 }
 
-/// `rustzip [paths]`, `rustzip --extract-here [archives]`, `rustzip --compress [paths]`.
+/// `rustzip [paths]`, `rustzip --extract-here [archives]`, `rustzip --extract-named [archives]`,
+/// `rustzip --extract-to [archives]`, `rustzip --compress [paths]`.
 /// Paths that do not exist are dropped: a stale shortcut should not open an error.
 pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Launch {
     #[derive(Clone, Copy)]
     enum Mode {
         Open,
-        Extract,
+        ExtractHere,
+        ExtractNamed,
+        ExtractTo,
         Compress,
     }
     let mut launch = Launch::default();
     let mut mode = Mode::Open;
     for arg in args {
         match arg.to_str() {
-            Some("--extract-here") => mode = Mode::Extract,
+            Some("--extract-here") => mode = Mode::ExtractHere,
+            Some("--extract-named") => mode = Mode::ExtractNamed,
+            Some("--extract-to") => mode = Mode::ExtractTo,
             Some("--compress") => mode = Mode::Compress,
             _ => {
                 let path = PathBuf::from(arg);
                 match mode {
                     Mode::Open if path.is_file() => launch.open.push(path),
-                    Mode::Extract if path.is_file() => launch.extract_here.push(path),
+                    Mode::ExtractHere if path.is_file() => launch.extract_here.push(path),
+                    Mode::ExtractNamed if path.is_file() => launch.extract_named.push(path),
+                    Mode::ExtractTo if path.is_file() => launch.extract_to.push(path),
                     Mode::Compress if path.exists() => launch.compress.push(path),
                     _ => {}
                 }
@@ -255,5 +341,43 @@ mod tests {
                 .is_none()
         );
         assert!(parse_system_url("rustzip://compress?path=file%3A%2F%2F%2Fmissing.zip").is_none());
+    }
+
+    #[test]
+    fn ipc_round_trip_preserves_launch_modes_and_rejects_malformed_frames() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a.zip");
+        let b = dir.path().join("b.zip");
+        let c = dir.path().join("c.zip");
+        let f = dir.path().join("note with spaces.txt");
+        for p in [&a, &b, &c, &f] {
+            std::fs::write(p, b"data").unwrap();
+        }
+        let parsed = parse_args(vec![
+            a.as_os_str().to_owned(),
+            "--extract-named".into(),
+            b.as_os_str().to_owned(),
+            "--extract-to".into(),
+            c.as_os_str().to_owned(),
+            "--compress".into(),
+            f.as_os_str().to_owned(),
+        ]);
+        assert_eq!(parsed.open, vec![a]);
+        assert_eq!(parsed.extract_named, vec![b]);
+        assert_eq!(parsed.extract_to, vec![c]);
+        assert_eq!(parsed.compress, vec![f]);
+
+        let encoded = parsed.encode_ipc();
+        let decoded = Launch::decode_ipc(&encoded).unwrap();
+        assert_eq!(decoded, parsed);
+
+        // Bare launch encodes an activation marker that decodes to empty Launch.
+        let bare = Launch::default().encode_ipc();
+        assert_eq!(Launch::decode_ipc(&bare), Some(Launch::default()));
+
+        // Malformed frames are rejected.
+        assert!(Launch::decode_ipc(b"").is_none());
+        assert!(Launch::decode_ipc(b"Z\t/tmp/x\n").is_none());
+        assert!(Launch::decode_ipc(b"O\t\n").is_none());
     }
 }

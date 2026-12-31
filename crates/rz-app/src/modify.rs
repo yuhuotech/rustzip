@@ -28,6 +28,14 @@ pub enum Edit {
     /// Put the content of a file on disk in place of an existing file entry. Used to save
     /// a file that was opened from the archive and edited.
     Replace { entry: String, with: PathBuf },
+    /// Create an empty folder (and any missing parents) inside the archive.
+    Mkdir(String),
+    /// Move existing entries (files or folders) into folder `into` (`""` for the top).
+    Move { paths: Vec<String>, into: String },
+    /// Replace (or clear when empty) the archive-level comment (ZIP only).
+    SetComment(String),
+    /// Set, change, or remove (`None`) the archive encryption password (ZIP and 7z only).
+    ChangePassword { new_password: Option<String> },
 }
 
 /// Whether `name` can be the name of one item: no folders, no tricks.
@@ -188,10 +196,38 @@ pub fn edit_archive(
 ) -> Result<EditReport> {
     // Waiting on a different RustZIP process remains cancellable.
     let _serialization = archive_lock(archive, cancel)?;
+    // Split multi-volume archives are read-only for in-place editing; convert or repack instead.
+    if rz_formats::volumes::zip_volume_paths(archive)?.is_some()
+        || rz_formats::volumes::zip_numbered_volume_paths(archive)?.is_some()
+        || rz_formats::volumes::sevenz_volume_paths(archive)?.is_some()
+        || rz_formats::volumes::tar_volume_paths(archive)?.is_some()
+    {
+        return Err(Error::Unsupported(
+            "split multi-volume archives cannot be edited in place".into(),
+        ));
+    }
     // What the file really is decides, not its name: a `.jar` or `.docx` is a zip.
     let mut reader = rz_formats::open(archive)?;
     let format = edit_format(reader.format_name())
         .ok_or_else(|| Error::Unsupported("only zip, 7z and tar archives can be changed".into()))?;
+    if let Edit::SetComment(comment) = edit {
+        if format != OutputFormat::Zip {
+            return Err(Error::Unsupported(
+                "archive comments are supported for ZIP archives only".into(),
+            ));
+        }
+        if comment.len() > usize::from(u16::MAX) {
+            return Err(Error::LimitExceeded(
+                "ZIP archive comment exceeds 65535 bytes".into(),
+            ));
+        }
+    }
+    if matches!(edit, Edit::ChangePassword { .. }) && !format.supports_password() {
+        return Err(Error::Unsupported(
+            "passwords are supported for ZIP and 7z archives only".into(),
+        ));
+    }
+    let existing_comment = reader.archive_comment();
     let parent = archive
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -208,11 +244,10 @@ pub fn edit_archive(
         && rz_formats::volumes::zip_volume_paths(archive)?.is_none()
     {
         let entries = reader.entries_with_progress(cancel, &mut NoProgress)?;
-        if let Some(mut plan) = zip_copy_plan(&entries, edit, opts, parent) {
+        if let Some(plan) = zip_copy_plan(&entries, edit, opts, archive, parent, level) {
             let names: Vec<String> = entries.iter().map(|entry| entry.path.clone()).collect();
             if rz_formats::zip_edit::names_match(File::open(archive)?, &names, cancel)? {
                 drop(reader);
-                plan.level = level;
                 return edit_zip_copy(archive, &entries, plan, cancel, progress);
             }
         }
@@ -318,6 +353,74 @@ pub fn edit_archive(
             fs::remove_file(&target)?;
             copy_tree(with, &target, cancel)?;
         }
+        Edit::Mkdir(dir) => {
+            let clean = clean_path(dir);
+            if clean.is_empty() {
+                return Err(Error::UnsafePath(dir.clone()));
+            }
+            let target = safe_join(&stage, &clean)?;
+            if fs::symlink_metadata(&target).is_ok_and(|m| !m.is_dir()) {
+                return Err(Error::Io(std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    clean,
+                )));
+            }
+            fs::create_dir_all(&target)?;
+        }
+        Edit::Move { paths, into } => {
+            if paths.is_empty() {
+                return Err(Error::Unsupported("nothing to move".into()));
+            }
+            let into_clean = clean_path(into);
+            let dest_dir = if into_clean.is_empty() {
+                stage.clone()
+            } else {
+                let d = safe_join(&stage, &into_clean)?;
+                if fs::symlink_metadata(&d).is_ok_and(|m| !m.is_dir()) {
+                    return Err(Error::Io(std::io::Error::new(
+                        std::io::ErrorKind::AlreadyExists,
+                        into_clean.clone(),
+                    )));
+                }
+                fs::create_dir_all(&d)?;
+                d
+            };
+            for path in paths {
+                let clean_src = clean_path(path);
+                if clean_src.is_empty() {
+                    return Err(Error::UnsafePath(path.clone()));
+                }
+                if !into_clean.is_empty() && is_within(&into_clean, &clean_src) {
+                    return Err(Error::UnsafePath(format!(
+                        "cannot move '{clean_src}' into '{into_clean}'"
+                    )));
+                }
+                let from = safe_join(&stage, &clean_src)?;
+                if fs::symlink_metadata(&from).is_err() {
+                    return Err(Error::Io(std::io::Error::new(
+                        std::io::ErrorKind::NotFound,
+                        path.clone(),
+                    )));
+                }
+                let leaf = from
+                    .file_name()
+                    .ok_or_else(|| Error::UnsafePath(path.clone()))?;
+                let to = dest_dir.join(leaf);
+                if from == to {
+                    continue;
+                }
+                if fs::symlink_metadata(&to).is_ok() {
+                    return Err(Error::Io(std::io::Error::new(
+                        std::io::ErrorKind::AlreadyExists,
+                        to.file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default(),
+                    )));
+                }
+                fs::rename(&from, &to)?;
+            }
+        }
+        Edit::SetComment(_) | Edit::ChangePassword { .. } => {}
     }
     cancel.check()?;
 
@@ -333,10 +436,21 @@ pub fn edit_archive(
     ));
     // Nothing of ours can be at that path; a leftover from a dead run is removed.
     let _ = fs::remove_file(&new_file);
+    let output_password = match edit {
+        Edit::ChangePassword { new_password } => new_password.clone().filter(|p| !p.is_empty()),
+        _ => opts.password.clone(),
+    };
+    let output_comment = match edit {
+        Edit::SetComment(comment) => (!comment.is_empty()).then(|| comment.clone()),
+        _ => (format == OutputFormat::Zip)
+            .then_some(existing_comment)
+            .flatten(),
+    };
     let create = CreateOptions {
         level,
-        password: opts.password.clone(),
+        password: output_password.clone(),
         threads: opts.threads,
+        archive_comment: output_comment,
         ..CreateOptions::default()
     };
     let result = compress(
@@ -350,7 +464,7 @@ pub fn edit_archive(
             phase: 1,
         },
     )
-    .and_then(|_| verify(&new_file, opts.password.as_deref(), cancel));
+    .and_then(|_| verify(&new_file, output_password.as_deref(), cancel));
     let report = match result {
         Ok(r) => r,
         Err(e) => {
@@ -373,16 +487,74 @@ pub fn edit_archive(
 struct ZipEditPlan {
     names: Vec<Option<String>>,
     replacement: Option<(usize, PathBuf)>,
+    additions: Vec<rz_formats::zip_edit::ZipAddition>,
+    comment: Option<String>,
     level: u32,
+}
+
+fn collect_zip_additions_tree(
+    src: &Path,
+    rel: &str,
+    archive: &Path,
+    root: &Path,
+    level: u32,
+    remaining_budget: &mut u64,
+    additions: &mut Vec<rz_formats::zip_edit::ZipAddition>,
+) -> Option<()> {
+    safe_join(root, rel).ok()?;
+    let meta = fs::symlink_metadata(src).ok()?;
+    if meta.file_type().is_symlink() {
+        return Some(());
+    }
+    if meta.is_file() {
+        if rz_platform::same_file(src, archive) {
+            return None;
+        }
+        *remaining_budget = remaining_budget.checked_sub(meta.len())?;
+        additions.push(rz_formats::zip_edit::ZipAddition::File {
+            name: rel.to_string(),
+            source: src.to_path_buf(),
+            level,
+        });
+        return Some(());
+    }
+    if meta.is_dir() {
+        additions.push(rz_formats::zip_edit::ZipAddition::Dir {
+            name: format!("{rel}/"),
+            unix_mode: rz_platform::mode_of(&meta),
+            modified: rz_platform::mtime_of(&meta),
+        });
+        let mut children: Vec<_> = fs::read_dir(src)
+            .ok()?
+            .collect::<std::io::Result<_>>()
+            .ok()?;
+        children.sort_by_key(|c| c.file_name());
+        for child in children {
+            let child_name = child.file_name().to_str()?.to_string();
+            collect_zip_additions_tree(
+                &child.path(),
+                &format!("{rel}/{child_name}"),
+                archive,
+                root,
+                level,
+                remaining_budget,
+                additions,
+            )?;
+        }
+        return Some(());
+    }
+    None
 }
 
 fn zip_copy_plan(
     entries: &[Entry],
     edit: &Edit,
     opts: &ExtractOptions,
+    archive: &Path,
     root: &Path,
+    level: u32,
 ) -> Option<ZipEditPlan> {
-    use std::collections::HashMap;
+    use std::collections::{HashMap, HashSet};
     let mut paths = HashMap::new();
     let mut total = 0u64;
     for entry in entries {
@@ -434,7 +606,96 @@ fn zip_copy_plan(
             plan.iter().any(Option::is_none).then_some(ZipEditPlan {
                 names: plan,
                 replacement: None,
-                level: 0,
+                additions: Vec::new(),
+                comment: None,
+                level,
+            })
+        }
+        Edit::Add { into, sources } if !sources.is_empty() => {
+            let into_clean = clean_path(into);
+            if !into_clean.is_empty() {
+                safe_join(root, &into_clean).ok()?;
+                let mut prefix = into_clean.as_str();
+                loop {
+                    if paths.get(&prefix.to_lowercase()) == Some(&EntryKind::File) {
+                        return None;
+                    }
+                    match prefix.rsplit_once('/') {
+                        Some((parent, _)) => prefix = parent,
+                        None => break,
+                    }
+                }
+            }
+            let mut remaining_budget = opts.max_total.checked_sub(total)?;
+            let mut top_targets: Vec<String> = Vec::with_capacity(sources.len());
+            let mut seen_top_lower: HashSet<String> = HashSet::new();
+            let mut additions = Vec::new();
+            if !into_clean.is_empty() && !paths.contains_key(&into_clean.to_lowercase()) {
+                additions.push(rz_formats::zip_edit::ZipAddition::Dir {
+                    name: format!("{into_clean}/"),
+                    unix_mode: Some(0o755),
+                    modified: None,
+                });
+            }
+            for src in sources {
+                let meta = fs::symlink_metadata(src).ok()?;
+                if meta.file_type().is_symlink() || (!meta.is_file() && !meta.is_dir()) {
+                    return None;
+                }
+                let leaf = src.file_name()?.to_str()?;
+                let target_rel = if into_clean.is_empty() {
+                    leaf.to_string()
+                } else {
+                    format!("{into_clean}/{leaf}")
+                };
+                if !seen_top_lower.insert(target_rel.to_lowercase()) {
+                    return None;
+                }
+                top_targets.push(target_rel.clone());
+                collect_zip_additions_tree(
+                    src,
+                    &target_rel,
+                    archive,
+                    root,
+                    level,
+                    &mut remaining_budget,
+                    &mut additions,
+                )?;
+            }
+            if additions.is_empty() {
+                return None;
+            }
+            // Hide any existing entries replaced by the newly added targets.
+            let mut names = Vec::with_capacity(entries.len());
+            let mut added_lower: HashSet<String> = HashSet::new();
+            for item in &additions {
+                let raw = match item {
+                    rz_formats::zip_edit::ZipAddition::Dir { name, .. }
+                    | rz_formats::zip_edit::ZipAddition::File { name, .. } => name,
+                };
+                if !added_lower.insert(clean_path(raw).to_lowercase()) {
+                    return None;
+                }
+            }
+            for entry in entries {
+                let clean = clean_path(&entry.path);
+                let replaced = top_targets.iter().any(|target| is_within(&clean, target));
+                if replaced {
+                    names.push(None);
+                } else {
+                    // Reject case-only collision against a kept entry.
+                    if added_lower.contains(&clean.to_lowercase()) {
+                        return None;
+                    }
+                    names.push(Some(entry.path.clone()));
+                }
+            }
+            Some(ZipEditPlan {
+                names,
+                replacement: None,
+                additions,
+                comment: None,
+                level,
             })
         }
         Edit::Rename { path, new_name } if valid_name(new_name) => {
@@ -473,7 +734,9 @@ fn zip_copy_plan(
             changed.then_some(ZipEditPlan {
                 names: plan,
                 replacement: None,
-                level: 0,
+                additions: Vec::new(),
+                comment: None,
+                level,
             })
         }
         Edit::Replace { entry, with } => {
@@ -499,9 +762,129 @@ fn zip_copy_plan(
             Some(ZipEditPlan {
                 names: plan,
                 replacement: Some((matched.index, with.clone())),
-                level: 0,
+                additions: Vec::new(),
+                comment: None,
+                level,
             })
         }
+        Edit::Mkdir(dir) => {
+            let clean = clean_path(dir);
+            if clean.is_empty() || safe_join(root, &clean).is_err() {
+                return None;
+            }
+            let mut prefix = clean.as_str();
+            loop {
+                if paths.get(&prefix.to_lowercase()) == Some(&EntryKind::File) {
+                    return None;
+                }
+                match prefix.rsplit_once('/') {
+                    Some((parent, _)) => prefix = parent,
+                    None => break,
+                }
+            }
+            let additions = if paths.contains_key(&clean.to_lowercase()) {
+                Vec::new()
+            } else {
+                vec![rz_formats::zip_edit::ZipAddition::Dir {
+                    name: format!("{clean}/"),
+                    unix_mode: Some(0o755),
+                    modified: None,
+                }]
+            };
+            Some(ZipEditPlan {
+                names: entries.iter().map(|e| Some(e.path.clone())).collect(),
+                replacement: None,
+                additions,
+                comment: None,
+                level,
+            })
+        }
+        Edit::Move { paths: srcs, into } if !srcs.is_empty() => {
+            let into_clean = clean_path(into);
+            if !into_clean.is_empty() {
+                safe_join(root, &into_clean).ok()?;
+                let mut prefix = into_clean.as_str();
+                loop {
+                    if paths.get(&prefix.to_lowercase()) == Some(&EntryKind::File) {
+                        return None;
+                    }
+                    match prefix.rsplit_once('/') {
+                        Some((parent, _)) => prefix = parent,
+                        None => break,
+                    }
+                }
+            }
+            let mut moves: Vec<(String, String)> = Vec::with_capacity(srcs.len());
+            for src in srcs {
+                let clean_src = clean_path(src);
+                if clean_src.is_empty() || safe_join(root, &clean_src).is_err() {
+                    return None;
+                }
+                if !into_clean.is_empty() && is_within(&into_clean, &clean_src) {
+                    return None;
+                }
+                let leaf = clean_src.rsplit('/').next()?;
+                let dest = if into_clean.is_empty() {
+                    leaf.to_string()
+                } else {
+                    format!("{into_clean}/{leaf}")
+                };
+                moves.push((clean_src, dest));
+            }
+            // Reject overlapping source roots in a single move call.
+            for (i, (a, _)) in moves.iter().enumerate() {
+                for (j, (b, _)) in moves.iter().enumerate() {
+                    if i != j && is_within(a, b) {
+                        return None;
+                    }
+                }
+            }
+            let mut moved_any = false;
+            let mut new_names: Vec<Option<String>> = Vec::with_capacity(entries.len());
+            let mut final_lower: HashSet<String> = HashSet::new();
+            for entry in entries {
+                let old = clean_path(&entry.path);
+                let trailing = if entry.path.ends_with('/') { "/" } else { "" };
+                let mapped =
+                    if let Some((src, dest)) = moves.iter().find(|(src, _)| is_within(&old, src)) {
+                        moved_any = true;
+                        let suffix = &old[src.len()..];
+                        format!("{dest}{suffix}{trailing}")
+                    } else {
+                        entry.path.clone()
+                    };
+                let mapped_clean = clean_path(&mapped);
+                if !final_lower.insert(mapped_clean.to_lowercase()) {
+                    return None;
+                }
+                new_names.push(Some(mapped));
+            }
+            if !moved_any {
+                return None;
+            }
+            let mut additions = Vec::new();
+            if !into_clean.is_empty() && !final_lower.contains(&into_clean.to_lowercase()) {
+                additions.push(rz_formats::zip_edit::ZipAddition::Dir {
+                    name: format!("{into_clean}/"),
+                    unix_mode: Some(0o755),
+                    modified: None,
+                });
+            }
+            Some(ZipEditPlan {
+                names: new_names,
+                replacement: None,
+                additions,
+                comment: None,
+                level,
+            })
+        }
+        Edit::SetComment(comment) if comment.len() <= usize::from(u16::MAX) => Some(ZipEditPlan {
+            names: entries.iter().map(|e| Some(e.path.clone())).collect(),
+            replacement: None,
+            additions: Vec::new(),
+            comment: Some(comment.clone()),
+            level,
+        }),
         _ => None,
     }
 }
@@ -553,6 +936,8 @@ fn edit_zip_copy(
     let replacement = plan
         .replacement
         .map(|(index, path)| (index, path, plan.level));
+    let additions = plan.additions;
+    let comment = plan.comment;
     let plan = &plan.names;
     let original_size = entries
         .iter()
@@ -570,6 +955,12 @@ fn edit_zip_copy(
             .saturating_sub(old.size)
             .saturating_add(fs::metadata(path)?.len());
     }
+    for addition in &additions {
+        if let rz_formats::zip_edit::ZipAddition::File { source, .. } = addition {
+            kept_size = kept_size.saturating_add(fs::metadata(source)?.len());
+        }
+    }
+    let files_per_phase = (entries.len() + additions.len()).max(1) as u64;
     let source = File::open(archive)?;
     let original_metadata = source.metadata()?;
     verify_progress(
@@ -580,7 +971,7 @@ fn edit_zip_copy(
         entries.len() as u64,
         &mut EditPhase {
             phase: 0,
-            files_per_phase: entries.len() as u64,
+            files_per_phase,
             progress,
         },
     )?;
@@ -592,18 +983,23 @@ fn edit_zip_copy(
     let staged = StagedFile(staged_path);
     let cloned = rz_platform::reflink_file(archive, &staged.0).is_ok();
     let mut appended = false;
+    let edit_spec = rz_formats::zip_edit::ZipEditSpec {
+        names: plan,
+        replacement: replacement.clone(),
+        additions: &additions,
+        comment: comment.as_deref(),
+    };
     if cloned {
         match OpenOptions::new().write(true).read(true).open(&staged.0) {
             Ok(output) => {
                 match rz_formats::zip_edit::append_entries(
                     source.try_clone()?,
                     output,
-                    plan,
-                    replacement.clone(),
+                    &edit_spec,
                     cancel,
                     &mut EditPhase {
                         phase: 1,
-                        files_per_phase: entries.len() as u64,
+                        files_per_phase,
                         progress,
                     },
                 ) {
@@ -629,12 +1025,11 @@ fn edit_zip_copy(
         rz_formats::zip_edit::copy_entries(
             source.try_clone()?,
             output,
-            plan,
-            replacement,
+            &edit_spec,
             cancel,
             &mut EditPhase {
                 phase: 1,
-                files_per_phase: entries.len() as u64,
+                files_per_phase,
                 progress,
             },
         )?;
@@ -644,10 +1039,10 @@ fn edit_zip_copy(
         None,
         cancel,
         kept_size,
-        plan.iter().filter(|name| name.is_some()).count() as u64,
+        (plan.iter().filter(|name| name.is_some()).count() + additions.len()) as u64,
         &mut EditPhase {
             phase: 2,
-            files_per_phase: entries.len() as u64,
+            files_per_phase,
             progress,
         },
     )?;
@@ -674,8 +1069,8 @@ fn edit_zip_copy(
     drop(source);
     fs::rename(&staged.0, archive)?;
     progress.update(Progress {
-        files_done: entries.len() as u64 * 3,
-        files_total: entries.len() as u64 * 3,
+        files_done: files_per_phase * 3,
+        files_total: files_per_phase * 3,
         bytes_done: 3_000_000,
         bytes_total: 3_000_000,
     });
@@ -1613,5 +2008,93 @@ mod tests {
         run(&odd, &Edit::Delete(vec!["data/a.txt".into()]), None).unwrap();
         assert_eq!(names(&odd, None), ["data/sub/b.txt", "data/sub/c.txt"]);
         assert!(odd.is_file());
+    }
+
+    #[test]
+    fn zip_add_uses_fast_path_without_recompressing_existing_entries() {
+        use std::io::{Read, Write};
+        let tmp = tempfile::tempdir().unwrap();
+        let archive = tmp.path().join("fast-add.zip");
+        {
+            let mut w = zip::ZipWriter::new(File::create(&archive).unwrap());
+            let opts = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Bzip2);
+            w.start_file("keep.txt", opts).unwrap();
+            w.write_all(b"untouched bzip2 payload repeated repeated repeated")
+                .unwrap();
+            w.finish().unwrap();
+        }
+        let added = tmp.path().join("extra.txt");
+        fs::write(&added, b"brand new entry").unwrap();
+
+        run(
+            &archive,
+            &Edit::Add {
+                into: "sub".into(),
+                sources: vec![added],
+            },
+            None,
+        )
+        .unwrap();
+
+        let mut zip = zip::ZipArchive::new(File::open(&archive).unwrap()).unwrap();
+        let kept = zip.by_name("keep.txt").unwrap();
+        assert_eq!(kept.compression(), zip::CompressionMethod::Bzip2);
+        drop(kept);
+        let mut added_entry = zip.by_name("sub/extra.txt").unwrap();
+        let mut content = String::new();
+        added_entry.read_to_string(&mut content).unwrap();
+        assert_eq!(content, "brand new entry");
+    }
+
+    #[test]
+    fn mkdir_move_set_comment_and_change_password_work_end_to_end() {
+        let tmp = tempfile::tempdir().unwrap();
+        let archive = make(tmp.path(), "ops.zip", None);
+
+        run(&archive, &Edit::Mkdir("empty/nested".into()), None).unwrap();
+        run(
+            &archive,
+            &Edit::Move {
+                paths: vec!["data/a.txt".into()],
+                into: "empty/nested".into(),
+            },
+            None,
+        )
+        .unwrap();
+        run(&archive, &Edit::SetComment("release build 1".into()), None).unwrap();
+
+        let mut reader = rz_formats::open(&archive).unwrap();
+        assert_eq!(reader.archive_comment().as_deref(), Some("release build 1"));
+        let list = reader.entries().unwrap();
+        assert!(list
+            .iter()
+            .any(|e| clean_path(&e.path) == "empty/nested/a.txt"));
+        assert!(!list.iter().any(|e| clean_path(&e.path) == "data/a.txt"));
+        drop(reader);
+
+        // Encrypt, then clear password while keeping archive comment intact.
+        run(
+            &archive,
+            &Edit::ChangePassword {
+                new_password: Some("pw-1".into()),
+            },
+            None,
+        )
+        .unwrap();
+        let mut enc = rz_formats::open(&archive).unwrap();
+        assert_eq!(enc.archive_comment().as_deref(), Some("release build 1"));
+        assert!(enc.entries().unwrap().iter().any(|e| e.encrypted));
+        drop(enc);
+
+        run(
+            &archive,
+            &Edit::ChangePassword { new_password: None },
+            Some("pw-1"),
+        )
+        .unwrap();
+        let mut plain = rz_formats::open(&archive).unwrap();
+        assert!(plain.entries().unwrap().iter().all(|e| !e.encrypted));
+        assert_eq!(plain.archive_comment().as_deref(), Some("release build 1"));
     }
 }

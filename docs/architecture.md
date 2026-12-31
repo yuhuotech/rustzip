@@ -74,13 +74,13 @@ trait ArchiveWriter { /* add / finish / 增量更新 */ }
 - **I/O**:大文件用 mmap 或带预读的缓冲;小文件批量合并以减少系统调用;Linux 可选 io_uring,Windows 可选 overlapped I/O。
 - **内存预算**:全局内存上限,字典大小和线程数联动,避免 OOM。
 - **算法与硬件加速**:CRC 用 SIMD(`crc32fast`);zip 压缩优先 zlib-rs 或 libdeflate;校验可选 BLAKE3。
-- 文件 SHA-256 / BLAKE3 由 `rz-app::hash` 按 256 KiB 块流式计算；一次读取可更新两种算法，并共享任务取消和进度事件。
-- 压缩包对比由 `rz-app::compare` 提供：路径与类型先按条目元数据对齐，只为同路径、同大小的普通文件流式计算 BLAKE3；读取使用调用方的压缩比、总输出、取消和进度设置。结果只保留相对路径和差异，不解压到磁盘、不写入绝对路径。
+- 文件与包内条目的 CRC32 / SHA-256 / BLAKE3 由 `rz-app::hash` 按 256 KiB 块流式计算；一次读取可同时更新多种算法，并共享任务取消和进度事件，同时提供 `matches_expected_hex` 期望值比对。
+- 压缩包对比由 `rz-app::compare` 提供：路径、类型与符号链接目标先按条目元数据对齐，只为同路径、同大小的普通文件流式计算 BLAKE3，并支持对小型变更文本条目做有界行级 diff（`diff_text_lines`）；读取使用调用方的压缩比、总输出、取消和进度设置。结果只保留相对路径和差异，不解压到磁盘、不写入绝对路径。
 - 7z LZMA2 支持显式字典和最大固实块大小；格式层根据字典、输入块缓存和线程数估算工作集，先降低并行度并约束分块。自动字典在预算内下调，显式字典超预算则拒绝创建。
 - 7z 解压在多个独立固实块上并行调度，每块保持顺序解码；目前只对 COPY、LZMA2 和 AES 编码组合估算每个工作线程的字典和开销，默认使用 256 MiB 工作预算。字典超预算或遇到未估算编码时回退顺序解码；预算是并行调度估算，不是对整个进程的硬内存限制。
 - bzip2 压缩将输入分为最多 900,000 字节的块，独立压缩成标准 bzip2 流后按输入顺序拼接；工作线程和在途块数量受 `CreateOptions::memory_budget` 估算约束，预算不足时使用单线程编码。读取通过 MIT `pbz2` 并行扫描和解码 block；线程和在途块按内存预算估算限制，不足时使用 `MultiBzDecoder`。
 - 多线程 `.gz` / `.tar.gz` 使用有界 worker 对输入块分别编码为标准 gzip member，再按原顺序写出；单线程或低预算回退 flate2 单流 Deflate。ZIP 小文件跨条目并行；大于阈值的未加密条目按 900,000 字节分块 Deflate，使用有界匿名临时文件，再由 `zip` crate 合并已压缩数据。线程数和队列块数按内存预算估算，见 D39、D41。
-- ZIP 编辑对符合条件的单卷、无密码删除、重命名和文件写回，在同目录 reflink 暂存副本中只写变更条目的 local records 并重建 central directory；未改动条目保留原 local records。reflink 或 append 失败时回退 raw-copy。两条路径都在完整校验后原子替换，遵守 D11；直接改写原文件仍未实现，见 D42、D53。
+- ZIP 编辑对符合条件的单卷、无密码添加、新建目录、移动、删除、重命名、注释修改和文件写回，在同目录 reflink 暂存副本中只写变更条目的 local records 并重建 central directory；未改动条目保留原 local records。reflink 或 append 失败时回退 raw-copy；密码变更/移除及多格式修改经受限暂存重打包。所有路径都在完整校验后原子替换，遵守 D11；直接改写原文件仍未实现，见 D42、D53。
 - RAR 后端在解码前检查压缩比，再通过 UnRAR 数据回调逐块写入私有临时文件，硬限制为当前条目的声明大小与剩余操作总预算；未选条目不写临时盘，回调可取消。单条目 `open` 使用最多 64 MiB 且受操作总量限制的内存缓冲；GUI 预览在调用前再将图片限制为 8 MiB、文本限制为 64 KiB，不创建临时文件。默认构建仍关闭 RAR，见 D38。
 - **零拷贝与流式**:内部不整体缓冲文件;格式转换和云读取全程流式。
 - **大目录**:压缩包浏览惰性加载加虚拟列表,百万级条目不卡。
@@ -95,8 +95,8 @@ APFS 的 decmpfs 数据按原文 64 KiB 分块读取和解码，目录、extent 
 - **防 Zip Slip**:禁止 `../`、绝对路径、盘符、符号链接逃逸;规范化 Windows 保留名。
 - **防压缩炸弹**:限制压缩比、总解压大小、嵌套深度,超限时提示用户。
 - **模糊测试**:所有解析器对不可信输入做 `cargo-fuzz`。
-- **平台属性**:权限位、symlink、xattr、NTFS ADS、macOS quarantine 标记按策略保留(解压出的可执行文件应继承 quarantine)。
-- **密码**:内存中短暂保留并用 `zeroize` 清除;持久化走系统钥匙串。
+- **平台属性**:权限位、安全相对 symlink（`SymlinkPolicy`: `Skip` / `Preserve` / `Follow`，默认保留严格落在根目录内的相对链接并拒绝逃逸目标）、`OriginTag` 来源标记继承（macOS `com.apple.quarantine` xattr 与 Windows `:Zone.Identifier` NTFS ADS，由 `rz-platform` 封装并传播至解压出的普通文件）。
+- **密码**:内存中短暂保留并用 `zeroize` 清除;持久化走系统钥匙串。`rz-app::passwords` 记录 O(1) 压缩包快速内容指纹（`v1:b3s:<size>:<blake3>`）与非敏感本地索引 `vault_meta.json`（仅存指纹、时间戳与删除墓碑，Unix `0600` 权限，不含明文密码）；`rz-app::vault_crypto` 提供 PBKDF2-HMAC-SHA256 + 域分离密钥 + AES-256-CBC + Encrypt-then-MAC HMAC-SHA256 的 `.rzvault` 端到端加密格式与幂等双向合并；`rz-app::vault_sync` 定义 `VaultSyncBackend` / `SyncSecretStore` trait，`rz-services::webdav` 复用 `ureq + rustls` 实现 HTTPS-only WebDAV 传输，WebDAV 密码与加密同步主口令隔离存入系统钥匙串服务 `RustZIP-Sync`，绝不写入 `settings.json`（见 D74）。
 - **多媒体预览**:PDF 和 MP4 / M4V / MOV H.264 首帧均由一次性 helper 解析；两者最多读入 16 MiB，helper 共享 256 MiB live heap / 512 MiB 累计分配与 10 秒时限，像素最多 16,777,216、PNG 最多 8 MiB，并在 GUI 校验输出。MP4 解析前还有有限深度 / 数量的 box-tree 范围预检和 sample-table 一致性检查；`rust_h264` 0.5.0 的 vendor 安全补丁会在 intra 4×4 / 8×8 / 16×16 luma block 写入前检查 frame plane 边界。音频使用纯 Rust Symphonia 解码，限 8 MiB 源数据、18,000,000 个 PCM 样本 / 3 分钟，在独立后台 worker 播放并可于切换条目时取消。详见 D30、D50、D51 和 D52。
 
 ## 6. GUI 技术
@@ -110,9 +110,10 @@ APFS 的 decmpfs 数据按原文 64 KiB 分块读取和解码，目录、extent 
 
 应用内更新由 `rz-app::update` 下载验签、`update_package` 受限解包、`update_install` 管理安装记录和事务、`update_runtime` 处理独立 helper 与启动回执；OS 进程、授权、权限、链接及持久改名封装于 `rz-platform::update`。`apps/updater` 仅为命令行入口；macOS 保留包内签名 Swift helper，通过同一启动回执协议与 GUI 通信。详细状态见 `cross-platform-auto-update-design.md`。
 
-- **Windows**:Win11 新式右键菜单用 `IExplorerCommand`(COM,MSIX 签名),并兼容旧菜单;MSI 或 MSIX 安装。长路径使用 `\\?\` 前缀。
-- **macOS**:Finder Sync 扩展通过本地 `rustzip://` 动作 URL 调用宿主 GUI;Quick Look ZIP 目录扩展通过原生 `NSTableView` 只读有限中央目录并限制元数据;安装包把非系统 dylib 放入 `Contents/Frameworks` 并以宿主 Developer ID 签名,发布校验拒绝 Homebrew / MacPorts 的绝对加载路径;签名和公证;拖到 Dock 图标压缩。
-- **Linux**:Nautilus 用户级 Scripts 子菜单、Dolphin ServiceMenu、Nemo actions、`.desktop` MIME 关联;分发用 AppImage、Flatpak、deb / rpm。
+- **单实例 IPC**:`rz-platform::single_instance`（由 `rz-app::single_instance` 对外暴露）提供跨平台本地单实例通信——Unix 使用用户私有 `0700` 目录内的 `0600` Unix domain socket，Windows 使用 `PIPE_REJECT_REMOTE_CLIENTS` 的当前用户命名管道；GUI 对短时间内突发的多文件 `--compress` 请求做 250ms 防抖合并，避免多选右键打开多个窗口。
+- **Windows**:Inno Setup 安装脚本注册打开方式及右键“压缩 / 解压到此处 / 解压到同名文件夹 / 解压到…”；`apps/shell-ext/windows/` 提供 Win11 新式右键菜单 `IExplorerCommand` COM DLL 与 MSIX 稀疏包清单（需在 Windows 11 MSVC/SDK 与代码签名环境下编译验收）。长路径使用 `\\?\` 前缀。
+- **macOS**:Finder Sync 扩展通过本地 `rustzip://` 动作 URL 调用宿主 GUI;Quick Look ZIP 目录扩展通过原生 `NSTableView` 只读有限中央目录、自动探测非 UTF-8 编码并限制元数据;安装包把非系统 dylib 放入 `Contents/Frameworks` 并以宿主 Developer ID 签名,发布校验拒绝 Homebrew / MacPorts 的绝对加载路径;签名和公证;拖到 Dock 图标压缩。
+- **Linux**:Nautilus 用户级 Scripts 子菜单、Dolphin ServiceMenu、Nemo actions、`.desktop` MIME 关联;分发脚本包含 `build-tarball.sh`、`build-deb.sh`（Debian `.deb`）与 `build-appimage.sh`（AppImage）。
 - 文件名编码、路径分隔符、大小写敏感性统一在 `rz-platform` 处理。
 
 ## 8. 转换与恢复

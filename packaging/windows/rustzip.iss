@@ -60,7 +60,7 @@ Name: "chinesesimplified"; MessagesFile: "ChineseSimplified.isl"
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
-Name: "contextmenu"; Description: "在资源管理器右键菜单中添加“用 RustZIP 压缩”和“解压到此处”"; GroupDescription: "系统集成:"
+Name: "contextmenu"; Description: "在资源管理器右键菜单中添加“用 RustZIP 压缩”、“解压到此处”、“解压到同名文件夹”和“解压到…”"; GroupDescription: "系统集成:"
 Name: "openwith"; Description: "在“打开方式”中显示 RustZIP(不会改变默认程序)"; GroupDescription: "系统集成:"
 Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: "快捷方式:"; Flags: unchecked
 
@@ -145,59 +145,159 @@ Root: HKCU; Subkey: "Software\Classes\Directory\shell\RustZIP.Compress"; ValueTy
 Root: HKCU; Subkey: "Software\Classes\Directory\shell\RustZIP.Compress"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\rustzip.exe,0"; Tasks: contextmenu
 Root: HKCU; Subkey: "Software\Classes\Directory\shell\RustZIP.Compress\command"; ValueType: string; ValueData: """{app}\rustzip.exe"" --compress ""%1"""; Tasks: contextmenu
 
-; Right-click on an archive: extract next to it.
+; Right-click on an archive: extract here, extract to named folder, or extract to chosen folder.
 Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.zip\shell\RustZIP.Extract"; ValueType: string; ValueData: "用 RustZIP 解压到此处"; Tasks: contextmenu; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.zip\shell\RustZIP.Extract\command"; ValueType: string; ValueData: """{app}\rustzip.exe"" --extract-here ""%1"""; Tasks: contextmenu
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.zip\shell\RustZIP.ExtractNamed"; ValueType: string; ValueData: "用 RustZIP 解压到同名文件夹"; Tasks: contextmenu; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.zip\shell\RustZIP.ExtractNamed\command"; ValueType: string; ValueData: """{app}\rustzip.exe"" --extract-named ""%1"""; Tasks: contextmenu
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.zip\shell\RustZIP.ExtractTo"; ValueType: string; ValueData: "用 RustZIP 解压到…"; Tasks: contextmenu; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.zip\shell\RustZIP.ExtractTo\command"; ValueType: string; ValueData: """{app}\rustzip.exe"" --extract-to ""%1"""; Tasks: contextmenu
 Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.7z\shell\RustZIP.Extract"; ValueType: string; ValueData: "用 RustZIP 解压到此处"; Tasks: contextmenu; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.7z\shell\RustZIP.Extract\command"; ValueType: string; ValueData: """{app}\rustzip.exe"" --extract-here ""%1"""; Tasks: contextmenu
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.7z\shell\RustZIP.ExtractNamed"; ValueType: string; ValueData: "用 RustZIP 解压到同名文件夹"; Tasks: contextmenu; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.7z\shell\RustZIP.ExtractNamed\command"; ValueType: string; ValueData: """{app}\rustzip.exe"" --extract-named ""%1"""; Tasks: contextmenu
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.7z\shell\RustZIP.ExtractTo"; ValueType: string; ValueData: "用 RustZIP 解压到…"; Tasks: contextmenu; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.7z\shell\RustZIP.ExtractTo\command"; ValueType: string; ValueData: """{app}\rustzip.exe"" --extract-to ""%1"""; Tasks: contextmenu
 #ifdef RarEnabled
 Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.rar\shell\RustZIP.Extract"; ValueType: string; ValueData: "用 RustZIP 解压到此处"; Tasks: contextmenu; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.rar\shell\RustZIP.Extract\command"; ValueType: string; ValueData: """{app}\rustzip.exe"" --extract-here ""%1"""; Tasks: contextmenu
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.rar\shell\RustZIP.ExtractNamed"; ValueType: string; ValueData: "用 RustZIP 解压到同名文件夹"; Tasks: contextmenu; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.rar\shell\RustZIP.ExtractNamed\command"; ValueType: string; ValueData: """{app}\rustzip.exe"" --extract-named ""%1"""; Tasks: contextmenu
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.rar\shell\RustZIP.ExtractTo"; ValueType: string; ValueData: "用 RustZIP 解压到…"; Tasks: contextmenu; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.rar\shell\RustZIP.ExtractTo\command"; ValueType: string; ValueData: """{app}\rustzip.exe"" --extract-to ""%1"""; Tasks: contextmenu
 #endif
 Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.tar\shell\RustZIP.Extract"; ValueType: string; ValueData: "用 RustZIP 解压到此处"; Tasks: contextmenu; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.tar\shell\RustZIP.Extract\command"; ValueType: string; ValueData: """{app}\rustzip.exe"" --extract-here ""%1"""; Tasks: contextmenu
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.tar\shell\RustZIP.ExtractNamed"; ValueType: string; ValueData: "用 RustZIP 解压到同名文件夹"; Tasks: contextmenu; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.tar\shell\RustZIP.ExtractNamed\command"; ValueType: string; ValueData: """{app}\rustzip.exe"" --extract-named ""%1"""; Tasks: contextmenu
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.tar\shell\RustZIP.ExtractTo"; ValueType: string; ValueData: "用 RustZIP 解压到…"; Tasks: contextmenu; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.tar\shell\RustZIP.ExtractTo\command"; ValueType: string; ValueData: """{app}\rustzip.exe"" --extract-to ""%1"""; Tasks: contextmenu
 Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.gz\shell\RustZIP.Extract"; ValueType: string; ValueData: "用 RustZIP 解压到此处"; Tasks: contextmenu; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.gz\shell\RustZIP.Extract\command"; ValueType: string; ValueData: """{app}\rustzip.exe"" --extract-here ""%1"""; Tasks: contextmenu
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.gz\shell\RustZIP.ExtractNamed"; ValueType: string; ValueData: "用 RustZIP 解压到同名文件夹"; Tasks: contextmenu; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.gz\shell\RustZIP.ExtractNamed\command"; ValueType: string; ValueData: """{app}\rustzip.exe"" --extract-named ""%1"""; Tasks: contextmenu
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.gz\shell\RustZIP.ExtractTo"; ValueType: string; ValueData: "用 RustZIP 解压到…"; Tasks: contextmenu; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.gz\shell\RustZIP.ExtractTo\command"; ValueType: string; ValueData: """{app}\rustzip.exe"" --extract-to ""%1"""; Tasks: contextmenu
 Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.tgz\shell\RustZIP.Extract"; ValueType: string; ValueData: "用 RustZIP 解压到此处"; Tasks: contextmenu; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.tgz\shell\RustZIP.Extract\command"; ValueType: string; ValueData: """{app}\rustzip.exe"" --extract-here ""%1"""; Tasks: contextmenu
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.tgz\shell\RustZIP.ExtractNamed"; ValueType: string; ValueData: "用 RustZIP 解压到同名文件夹"; Tasks: contextmenu; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.tgz\shell\RustZIP.ExtractNamed\command"; ValueType: string; ValueData: """{app}\rustzip.exe"" --extract-named ""%1"""; Tasks: contextmenu
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.tgz\shell\RustZIP.ExtractTo"; ValueType: string; ValueData: "用 RustZIP 解压到…"; Tasks: contextmenu; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.tgz\shell\RustZIP.ExtractTo\command"; ValueType: string; ValueData: """{app}\rustzip.exe"" --extract-to ""%1"""; Tasks: contextmenu
 Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.xz\shell\RustZIP.Extract"; ValueType: string; ValueData: "用 RustZIP 解压到此处"; Tasks: contextmenu; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.xz\shell\RustZIP.Extract\command"; ValueType: string; ValueData: """{app}\rustzip.exe"" --extract-here ""%1"""; Tasks: contextmenu
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.xz\shell\RustZIP.ExtractNamed"; ValueType: string; ValueData: "用 RustZIP 解压到同名文件夹"; Tasks: contextmenu; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.xz\shell\RustZIP.ExtractNamed\command"; ValueType: string; ValueData: """{app}\rustzip.exe"" --extract-named ""%1"""; Tasks: contextmenu
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.xz\shell\RustZIP.ExtractTo"; ValueType: string; ValueData: "用 RustZIP 解压到…"; Tasks: contextmenu; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.xz\shell\RustZIP.ExtractTo\command"; ValueType: string; ValueData: """{app}\rustzip.exe"" --extract-to ""%1"""; Tasks: contextmenu
 Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.txz\shell\RustZIP.Extract"; ValueType: string; ValueData: "用 RustZIP 解压到此处"; Tasks: contextmenu; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.txz\shell\RustZIP.Extract\command"; ValueType: string; ValueData: """{app}\rustzip.exe"" --extract-here ""%1"""; Tasks: contextmenu
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.txz\shell\RustZIP.ExtractNamed"; ValueType: string; ValueData: "用 RustZIP 解压到同名文件夹"; Tasks: contextmenu; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.txz\shell\RustZIP.ExtractNamed\command"; ValueType: string; ValueData: """{app}\rustzip.exe"" --extract-named ""%1"""; Tasks: contextmenu
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.txz\shell\RustZIP.ExtractTo"; ValueType: string; ValueData: "用 RustZIP 解压到…"; Tasks: contextmenu; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.txz\shell\RustZIP.ExtractTo\command"; ValueType: string; ValueData: """{app}\rustzip.exe"" --extract-to ""%1"""; Tasks: contextmenu
 Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.zst\shell\RustZIP.Extract"; ValueType: string; ValueData: "用 RustZIP 解压到此处"; Tasks: contextmenu; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.zst\shell\RustZIP.Extract\command"; ValueType: string; ValueData: """{app}\rustzip.exe"" --extract-here ""%1"""; Tasks: contextmenu
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.zst\shell\RustZIP.ExtractNamed"; ValueType: string; ValueData: "用 RustZIP 解压到同名文件夹"; Tasks: contextmenu; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.zst\shell\RustZIP.ExtractNamed\command"; ValueType: string; ValueData: """{app}\rustzip.exe"" --extract-named ""%1"""; Tasks: contextmenu
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.zst\shell\RustZIP.ExtractTo"; ValueType: string; ValueData: "用 RustZIP 解压到…"; Tasks: contextmenu; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.zst\shell\RustZIP.ExtractTo\command"; ValueType: string; ValueData: """{app}\rustzip.exe"" --extract-to ""%1"""; Tasks: contextmenu
 Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.tzst\shell\RustZIP.Extract"; ValueType: string; ValueData: "用 RustZIP 解压到此处"; Tasks: contextmenu; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.tzst\shell\RustZIP.Extract\command"; ValueType: string; ValueData: """{app}\rustzip.exe"" --extract-here ""%1"""; Tasks: contextmenu
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.tzst\shell\RustZIP.ExtractNamed"; ValueType: string; ValueData: "用 RustZIP 解压到同名文件夹"; Tasks: contextmenu; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.tzst\shell\RustZIP.ExtractNamed\command"; ValueType: string; ValueData: """{app}\rustzip.exe"" --extract-named ""%1"""; Tasks: contextmenu
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.tzst\shell\RustZIP.ExtractTo"; ValueType: string; ValueData: "用 RustZIP 解压到…"; Tasks: contextmenu; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.tzst\shell\RustZIP.ExtractTo\command"; ValueType: string; ValueData: """{app}\rustzip.exe"" --extract-to ""%1"""; Tasks: contextmenu
 Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.bz2\shell\RustZIP.Extract"; ValueType: string; ValueData: "用 RustZIP 解压到此处"; Tasks: contextmenu; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.bz2\shell\RustZIP.Extract\command"; ValueType: string; ValueData: """{app}\rustzip.exe"" --extract-here ""%1"""; Tasks: contextmenu
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.bz2\shell\RustZIP.ExtractNamed"; ValueType: string; ValueData: "用 RustZIP 解压到同名文件夹"; Tasks: contextmenu; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.bz2\shell\RustZIP.ExtractNamed\command"; ValueType: string; ValueData: """{app}\rustzip.exe"" --extract-named ""%1"""; Tasks: contextmenu
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.bz2\shell\RustZIP.ExtractTo"; ValueType: string; ValueData: "用 RustZIP 解压到…"; Tasks: contextmenu; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.bz2\shell\RustZIP.ExtractTo\command"; ValueType: string; ValueData: """{app}\rustzip.exe"" --extract-to ""%1"""; Tasks: contextmenu
 Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.tbz2\shell\RustZIP.Extract"; ValueType: string; ValueData: "用 RustZIP 解压到此处"; Tasks: contextmenu; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.tbz2\shell\RustZIP.Extract\command"; ValueType: string; ValueData: """{app}\rustzip.exe"" --extract-here ""%1"""; Tasks: contextmenu
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.tbz2\shell\RustZIP.ExtractNamed"; ValueType: string; ValueData: "用 RustZIP 解压到同名文件夹"; Tasks: contextmenu; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.tbz2\shell\RustZIP.ExtractNamed\command"; ValueType: string; ValueData: """{app}\rustzip.exe"" --extract-named ""%1"""; Tasks: contextmenu
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.tbz2\shell\RustZIP.ExtractTo"; ValueType: string; ValueData: "用 RustZIP 解压到…"; Tasks: contextmenu; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.tbz2\shell\RustZIP.ExtractTo\command"; ValueType: string; ValueData: """{app}\rustzip.exe"" --extract-to ""%1"""; Tasks: contextmenu
 Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.lz4\shell\RustZIP.Extract"; ValueType: string; ValueData: "用 RustZIP 解压到此处"; Tasks: contextmenu; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.lz4\shell\RustZIP.Extract\command"; ValueType: string; ValueData: """{app}\rustzip.exe"" --extract-here ""%1"""; Tasks: contextmenu
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.lz4\shell\RustZIP.ExtractNamed"; ValueType: string; ValueData: "用 RustZIP 解压到同名文件夹"; Tasks: contextmenu; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.lz4\shell\RustZIP.ExtractNamed\command"; ValueType: string; ValueData: """{app}\rustzip.exe"" --extract-named ""%1"""; Tasks: contextmenu
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.lz4\shell\RustZIP.ExtractTo"; ValueType: string; ValueData: "用 RustZIP 解压到…"; Tasks: contextmenu; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.lz4\shell\RustZIP.ExtractTo\command"; ValueType: string; ValueData: """{app}\rustzip.exe"" --extract-to ""%1"""; Tasks: contextmenu
 Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.iso\shell\RustZIP.Extract"; ValueType: string; ValueData: "用 RustZIP 解压到此处"; Tasks: contextmenu; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.iso\shell\RustZIP.Extract\command"; ValueType: string; ValueData: """{app}\rustzip.exe"" --extract-here ""%1"""; Tasks: contextmenu
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.iso\shell\RustZIP.ExtractNamed"; ValueType: string; ValueData: "用 RustZIP 解压到同名文件夹"; Tasks: contextmenu; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.iso\shell\RustZIP.ExtractNamed\command"; ValueType: string; ValueData: """{app}\rustzip.exe"" --extract-named ""%1"""; Tasks: contextmenu
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.iso\shell\RustZIP.ExtractTo"; ValueType: string; ValueData: "用 RustZIP 解压到…"; Tasks: contextmenu; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.iso\shell\RustZIP.ExtractTo\command"; ValueType: string; ValueData: """{app}\rustzip.exe"" --extract-to ""%1"""; Tasks: contextmenu
 Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.cab\shell\RustZIP.Extract"; ValueType: string; ValueData: "用 RustZIP 解压到此处"; Tasks: contextmenu; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.cab\shell\RustZIP.Extract\command"; ValueType: string; ValueData: """{app}\rustzip.exe"" --extract-here ""%1"""; Tasks: contextmenu
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.cab\shell\RustZIP.ExtractNamed"; ValueType: string; ValueData: "用 RustZIP 解压到同名文件夹"; Tasks: contextmenu; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.cab\shell\RustZIP.ExtractNamed\command"; ValueType: string; ValueData: """{app}\rustzip.exe"" --extract-named ""%1"""; Tasks: contextmenu
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.cab\shell\RustZIP.ExtractTo"; ValueType: string; ValueData: "用 RustZIP 解压到…"; Tasks: contextmenu; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.cab\shell\RustZIP.ExtractTo\command"; ValueType: string; ValueData: """{app}\rustzip.exe"" --extract-to ""%1"""; Tasks: contextmenu
 Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.cpio\shell\RustZIP.Extract"; ValueType: string; ValueData: "用 RustZIP 解压到此处"; Tasks: contextmenu; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.cpio\shell\RustZIP.Extract\command"; ValueType: string; ValueData: """{app}\rustzip.exe"" --extract-here ""%1"""; Tasks: contextmenu
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.cpio\shell\RustZIP.ExtractNamed"; ValueType: string; ValueData: "用 RustZIP 解压到同名文件夹"; Tasks: contextmenu; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.cpio\shell\RustZIP.ExtractNamed\command"; ValueType: string; ValueData: """{app}\rustzip.exe"" --extract-named ""%1"""; Tasks: contextmenu
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.cpio\shell\RustZIP.ExtractTo"; ValueType: string; ValueData: "用 RustZIP 解压到…"; Tasks: contextmenu; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.cpio\shell\RustZIP.ExtractTo\command"; ValueType: string; ValueData: """{app}\rustzip.exe"" --extract-to ""%1"""; Tasks: contextmenu
 Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.ar\shell\RustZIP.Extract"; ValueType: string; ValueData: "用 RustZIP 解压到此处"; Tasks: contextmenu; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.ar\shell\RustZIP.Extract\command"; ValueType: string; ValueData: """{app}\rustzip.exe"" --extract-here ""%1"""; Tasks: contextmenu
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.ar\shell\RustZIP.ExtractNamed"; ValueType: string; ValueData: "用 RustZIP 解压到同名文件夹"; Tasks: contextmenu; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.ar\shell\RustZIP.ExtractNamed\command"; ValueType: string; ValueData: """{app}\rustzip.exe"" --extract-named ""%1"""; Tasks: contextmenu
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.ar\shell\RustZIP.ExtractTo"; ValueType: string; ValueData: "用 RustZIP 解压到…"; Tasks: contextmenu; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.ar\shell\RustZIP.ExtractTo\command"; ValueType: string; ValueData: """{app}\rustzip.exe"" --extract-to ""%1"""; Tasks: contextmenu
 Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.deb\shell\RustZIP.Extract"; ValueType: string; ValueData: "用 RustZIP 解压到此处"; Tasks: contextmenu; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.deb\shell\RustZIP.Extract\command"; ValueType: string; ValueData: """{app}\rustzip.exe"" --extract-here ""%1"""; Tasks: contextmenu
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.deb\shell\RustZIP.ExtractNamed"; ValueType: string; ValueData: "用 RustZIP 解压到同名文件夹"; Tasks: contextmenu; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.deb\shell\RustZIP.ExtractNamed\command"; ValueType: string; ValueData: """{app}\rustzip.exe"" --extract-named ""%1"""; Tasks: contextmenu
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.deb\shell\RustZIP.ExtractTo"; ValueType: string; ValueData: "用 RustZIP 解压到…"; Tasks: contextmenu; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.deb\shell\RustZIP.ExtractTo\command"; ValueType: string; ValueData: """{app}\rustzip.exe"" --extract-to ""%1"""; Tasks: contextmenu
 Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.rpm\shell\RustZIP.Extract"; ValueType: string; ValueData: "用 RustZIP 解压到此处"; Tasks: contextmenu; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.rpm\shell\RustZIP.Extract\command"; ValueType: string; ValueData: """{app}\rustzip.exe"" --extract-here ""%1"""; Tasks: contextmenu
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.rpm\shell\RustZIP.ExtractNamed"; ValueType: string; ValueData: "用 RustZIP 解压到同名文件夹"; Tasks: contextmenu; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.rpm\shell\RustZIP.ExtractNamed\command"; ValueType: string; ValueData: """{app}\rustzip.exe"" --extract-named ""%1"""; Tasks: contextmenu
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.rpm\shell\RustZIP.ExtractTo"; ValueType: string; ValueData: "用 RustZIP 解压到…"; Tasks: contextmenu; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.rpm\shell\RustZIP.ExtractTo\command"; ValueType: string; ValueData: """{app}\rustzip.exe"" --extract-to ""%1"""; Tasks: contextmenu
 Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.lha\shell\RustZIP.Extract"; ValueType: string; ValueData: "用 RustZIP 解压到此处"; Tasks: contextmenu; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.lha\shell\RustZIP.Extract\command"; ValueType: string; ValueData: """{app}\rustzip.exe"" --extract-here ""%1"""; Tasks: contextmenu
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.lha\shell\RustZIP.ExtractNamed"; ValueType: string; ValueData: "用 RustZIP 解压到同名文件夹"; Tasks: contextmenu; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.lha\shell\RustZIP.ExtractNamed\command"; ValueType: string; ValueData: """{app}\rustzip.exe"" --extract-named ""%1"""; Tasks: contextmenu
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.lha\shell\RustZIP.ExtractTo"; ValueType: string; ValueData: "用 RustZIP 解压到…"; Tasks: contextmenu; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.lha\shell\RustZIP.ExtractTo\command"; ValueType: string; ValueData: """{app}\rustzip.exe"" --extract-to ""%1"""; Tasks: contextmenu
 Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.lzh\shell\RustZIP.Extract"; ValueType: string; ValueData: "用 RustZIP 解压到此处"; Tasks: contextmenu; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.lzh\shell\RustZIP.Extract\command"; ValueType: string; ValueData: """{app}\rustzip.exe"" --extract-here ""%1"""; Tasks: contextmenu
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.lzh\shell\RustZIP.ExtractNamed"; ValueType: string; ValueData: "用 RustZIP 解压到同名文件夹"; Tasks: contextmenu; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.lzh\shell\RustZIP.ExtractNamed\command"; ValueType: string; ValueData: """{app}\rustzip.exe"" --extract-named ""%1"""; Tasks: contextmenu
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.lzh\shell\RustZIP.ExtractTo"; ValueType: string; ValueData: "用 RustZIP 解压到…"; Tasks: contextmenu; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.lzh\shell\RustZIP.ExtractTo\command"; ValueType: string; ValueData: """{app}\rustzip.exe"" --extract-to ""%1"""; Tasks: contextmenu
 Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.xar\shell\RustZIP.Extract"; ValueType: string; ValueData: "用 RustZIP 解压到此处"; Tasks: contextmenu; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.xar\shell\RustZIP.Extract\command"; ValueType: string; ValueData: """{app}\rustzip.exe"" --extract-here ""%1"""; Tasks: contextmenu
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.xar\shell\RustZIP.ExtractNamed"; ValueType: string; ValueData: "用 RustZIP 解压到同名文件夹"; Tasks: contextmenu; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.xar\shell\RustZIP.ExtractNamed\command"; ValueType: string; ValueData: """{app}\rustzip.exe"" --extract-named ""%1"""; Tasks: contextmenu
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.xar\shell\RustZIP.ExtractTo"; ValueType: string; ValueData: "用 RustZIP 解压到…"; Tasks: contextmenu; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.xar\shell\RustZIP.ExtractTo\command"; ValueType: string; ValueData: """{app}\rustzip.exe"" --extract-to ""%1"""; Tasks: contextmenu
 Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.chm\shell\RustZIP.Extract"; ValueType: string; ValueData: "用 RustZIP 解压到此处"; Tasks: contextmenu; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.chm\shell\RustZIP.Extract\command"; ValueType: string; ValueData: """{app}\rustzip.exe"" --extract-here ""%1"""; Tasks: contextmenu
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.chm\shell\RustZIP.ExtractNamed"; ValueType: string; ValueData: "用 RustZIP 解压到同名文件夹"; Tasks: contextmenu; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.chm\shell\RustZIP.ExtractNamed\command"; ValueType: string; ValueData: """{app}\rustzip.exe"" --extract-named ""%1"""; Tasks: contextmenu
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.chm\shell\RustZIP.ExtractTo"; ValueType: string; ValueData: "用 RustZIP 解压到…"; Tasks: contextmenu; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.chm\shell\RustZIP.ExtractTo\command"; ValueType: string; ValueData: """{app}\rustzip.exe"" --extract-to ""%1"""; Tasks: contextmenu
 Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.wim\shell\RustZIP.Extract"; ValueType: string; ValueData: "用 RustZIP 解压到此处"; Tasks: contextmenu; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.wim\shell\RustZIP.Extract\command"; ValueType: string; ValueData: """{app}\rustzip.exe"" --extract-here ""%1"""; Tasks: contextmenu
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.wim\shell\RustZIP.ExtractNamed"; ValueType: string; ValueData: "用 RustZIP 解压到同名文件夹"; Tasks: contextmenu; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.wim\shell\RustZIP.ExtractNamed\command"; ValueType: string; ValueData: """{app}\rustzip.exe"" --extract-named ""%1"""; Tasks: contextmenu
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.wim\shell\RustZIP.ExtractTo"; ValueType: string; ValueData: "用 RustZIP 解压到…"; Tasks: contextmenu; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.wim\shell\RustZIP.ExtractTo\command"; ValueType: string; ValueData: """{app}\rustzip.exe"" --extract-to ""%1"""; Tasks: contextmenu
 Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.dmg\shell\RustZIP.Extract"; ValueType: string; ValueData: "用 RustZIP 解压到此处"; Tasks: contextmenu; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.dmg\shell\RustZIP.Extract\command"; ValueType: string; ValueData: """{app}\rustzip.exe"" --extract-here ""%1"""; Tasks: contextmenu
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.dmg\shell\RustZIP.ExtractNamed"; ValueType: string; ValueData: "用 RustZIP 解压到同名文件夹"; Tasks: contextmenu; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.dmg\shell\RustZIP.ExtractNamed\command"; ValueType: string; ValueData: """{app}\rustzip.exe"" --extract-named ""%1"""; Tasks: contextmenu
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.dmg\shell\RustZIP.ExtractTo"; ValueType: string; ValueData: "用 RustZIP 解压到…"; Tasks: contextmenu; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.dmg\shell\RustZIP.ExtractTo\command"; ValueType: string; ValueData: """{app}\rustzip.exe"" --extract-to ""%1"""; Tasks: contextmenu
 
 [Run]
 Filename: "{app}\rustzip.exe"; Description: "启动 RustZIP"; Flags: nowait postinstall skipifsilent

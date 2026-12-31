@@ -21,6 +21,92 @@ pub enum DifferenceKind {
     NotCompared,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiffLineKind {
+    Context,
+    Added,
+    Removed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiffLine {
+    pub kind: DiffLineKind,
+    pub text: String,
+}
+
+/// Computes a bounded line-by-line diff between two small decoded text files.
+pub fn diff_text_lines(left: &str, right: &str, max_lines: usize) -> Vec<DiffLine> {
+    let a: Vec<&str> = left.lines().take(max_lines).collect();
+    let b: Vec<&str> = right.lines().take(max_lines).collect();
+    let (m, n) = (a.len(), b.len());
+    // Fall back to simple side-by-side dump if DP table would be large.
+    if m.saturating_mul(n) > 250_000 {
+        let mut out = Vec::with_capacity(m + n);
+        for line in a {
+            out.push(DiffLine {
+                kind: DiffLineKind::Removed,
+                text: line.to_string(),
+            });
+        }
+        for line in b {
+            out.push(DiffLine {
+                kind: DiffLineKind::Added,
+                text: line.to_string(),
+            });
+        }
+        return out;
+    }
+    let mut dp = vec![vec![0u32; n + 1]; m + 1];
+    for i in (0..m).rev() {
+        for j in (0..n).rev() {
+            dp[i][j] = if a[i] == b[j] {
+                dp[i + 1][j + 1] + 1
+            } else {
+                dp[i + 1][j].max(dp[i][j + 1])
+            };
+        }
+    }
+    let mut out = Vec::new();
+    let (mut i, mut j) = (0usize, 0usize);
+    while i < m && j < n {
+        if a[i] == b[j] {
+            out.push(DiffLine {
+                kind: DiffLineKind::Context,
+                text: a[i].to_string(),
+            });
+            i += 1;
+            j += 1;
+        } else if dp[i + 1][j] >= dp[i][j + 1] {
+            out.push(DiffLine {
+                kind: DiffLineKind::Removed,
+                text: a[i].to_string(),
+            });
+            i += 1;
+        } else {
+            out.push(DiffLine {
+                kind: DiffLineKind::Added,
+                text: b[j].to_string(),
+            });
+            j += 1;
+        }
+    }
+    while i < m {
+        out.push(DiffLine {
+            kind: DiffLineKind::Removed,
+            text: a[i].to_string(),
+        });
+        i += 1;
+    }
+    while j < n {
+        out.push(DiffLine {
+            kind: DiffLineKind::Added,
+            text: b[j].to_string(),
+        });
+        j += 1;
+    }
+    out
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Difference {
     pub path: String,
@@ -81,6 +167,7 @@ pub struct CompareReport {
 struct Snapshot {
     kind: EntryKind,
     size: u64,
+    link_target: Option<String>,
     compare_content: bool,
     hash: Option<blake3::Hash>,
 }
@@ -237,8 +324,12 @@ pub fn compare_archives(
                     None
                 }
             }
-            (Some(left), Some(_)) if left.kind == EntryKind::Symlink => {
-                Some(DifferenceKind::NotCompared)
+            (Some(left), Some(right)) if left.kind == EntryKind::Symlink => {
+                match (&left.link_target, &right.link_target) {
+                    (Some(a), Some(b)) if a == b => None,
+                    (Some(_), Some(_)) => Some(DifferenceKind::Changed),
+                    _ => Some(DifferenceKind::NotCompared),
+                }
             }
             _ => None,
         };
@@ -319,6 +410,7 @@ fn snapshots(entries: &[Entry]) -> Result<SnapshotMap> {
                         Snapshot {
                             kind: EntryKind::Dir,
                             size: 0,
+                            link_target: None,
                             compare_content: false,
                             hash: None,
                         },
@@ -338,6 +430,7 @@ fn snapshots(entries: &[Entry]) -> Result<SnapshotMap> {
                     Snapshot {
                         kind: entry.kind,
                         size: entry.size,
+                        link_target: entry.link_target.clone(),
                         compare_content: false,
                         hash: None,
                     },
@@ -586,19 +679,14 @@ mod tests {
                 &mut rz_core::NoProgress,
             )
             .unwrap();
-            let expected_not_compared = if name == "longtail_lha_lh0.lzh" { 2 } else { 0 };
+            // All long-tail fixtures now expose symlink targets when present, so identical
+            // copies compare cleanly with zero differences.
             assert_eq!(report.counts.added, 0, "{name}");
             assert_eq!(report.counts.removed, 0, "{name}");
             assert_eq!(report.counts.changed, 0, "{name}");
             assert_eq!(report.counts.type_changed, 0, "{name}");
-            assert_eq!(report.counts.not_compared, expected_not_compared, "{name}");
-            assert!(
-                report
-                    .differences
-                    .iter()
-                    .all(|diff| diff.kind == DifferenceKind::NotCompared),
-                "{name}"
-            );
+            assert_eq!(report.counts.not_compared, 0, "{name}");
+            assert!(report.differences.is_empty(), "{name}");
             assert!(report.bytes_hashed > 0, "{name} did not stream any content");
         }
     }
@@ -741,5 +829,38 @@ mod tests {
         assert!(debug.contains("<redacted>"));
         assert!(!debug.contains("left-secret"));
         assert!(!debug.contains("right-secret"));
+    }
+
+    #[test]
+    fn compares_symlink_targets_when_readers_expose_them() {
+        let temp = tempfile::tempdir().unwrap();
+        let left = temp.path().join("left.zip");
+        let right = temp.path().join("right.zip");
+        let make = |path: &Path, target: &str| {
+            let mut writer = zip::ZipWriter::new(File::create(path).unwrap());
+            writer
+                .add_symlink("same_link", "target.txt", SimpleFileOptions::default())
+                .unwrap();
+            writer
+                .add_symlink("changed_link", target, SimpleFileOptions::default())
+                .unwrap();
+            writer.finish().unwrap();
+        };
+        make(&left, "a.txt");
+        make(&right, "b.txt");
+
+        let report = compare_archives(
+            &left,
+            &right,
+            CompareOptions::default(),
+            &CancelToken::new(),
+            &mut rz_core::NoProgress,
+        )
+        .unwrap();
+        assert_eq!(report.counts.changed, 1);
+        assert_eq!(report.counts.not_compared, 0);
+        assert_eq!(report.differences.len(), 1);
+        assert_eq!(report.differences[0].path, "changed_link");
+        assert_eq!(report.differences[0].kind, DifferenceKind::Changed);
     }
 }

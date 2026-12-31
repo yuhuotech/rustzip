@@ -119,17 +119,130 @@ pub fn names_match(source: File, names: &[String], cancel: &CancelToken) -> Resu
     Ok(true)
 }
 
+/// A new directory or file appended during an incremental ZIP edit.
+#[derive(Debug, Clone)]
+pub enum ZipAddition {
+    Dir {
+        name: String,
+        unix_mode: Option<u32>,
+        modified: Option<i64>,
+    },
+    File {
+        name: String,
+        source: PathBuf,
+        level: u32,
+    },
+}
+
+/// Describes how existing entries are kept/renamed/replaced and what new entries or
+/// archive comment are written during a ZIP fast-path edit.
+pub struct ZipEditSpec<'a> {
+    pub names: &'a [Option<String>],
+    pub replacement: Option<(usize, PathBuf, u32)>,
+    pub additions: &'a [ZipAddition],
+    /// When `Some`, replaces the archive comment (empty clears it).
+    /// When `None`, preserves the existing archive comment.
+    pub comment: Option<&'a str>,
+}
+
+fn write_addition<W: Write + Seek>(
+    writer: &mut ZipWriter<W>,
+    addition: &ZipAddition,
+    cancel: &CancelToken,
+) -> Result<()> {
+    cancel.check()?;
+    match addition {
+        ZipAddition::Dir {
+            name,
+            unix_mode,
+            modified,
+        } => {
+            let mut options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored)
+                .unix_permissions(unix_mode.unwrap_or(0o755) & 0o777);
+            if let Some(time) = modified.and_then(crate::zip_fmt::unix_to_dos) {
+                options = options.last_modified_time(time);
+            }
+            writer.add_directory(name, options).map_err(|error| {
+                if cancel.is_cancelled() {
+                    Error::Cancelled
+                } else {
+                    map_err(error)
+                }
+            })
+        }
+        ZipAddition::File {
+            name,
+            source,
+            level,
+        } => {
+            let meta = std::fs::metadata(source)?;
+            let mut options = zip::write::SimpleFileOptions::default()
+                .large_file(meta.len() >= u64::from(u32::MAX));
+            options = if *level == 0 {
+                options.compression_method(zip::CompressionMethod::Stored)
+            } else {
+                options
+                    .compression_method(zip::CompressionMethod::Deflated)
+                    .compression_level(Some(i64::from((*level).min(9))))
+            };
+            if let Some(mode) = rz_platform::mode_of(&meta) {
+                options = options.unix_permissions(mode & 0o777);
+            }
+            if let Some(time) = rz_platform::mtime_of(&meta).and_then(crate::zip_fmt::unix_to_dos) {
+                options = options.last_modified_time(time);
+            }
+            writer.start_file(name, options).map_err(|error| {
+                if cancel.is_cancelled() {
+                    Error::Cancelled
+                } else {
+                    map_err(error)
+                }
+            })?;
+            let mut input = Source {
+                file: File::open(source)?,
+                cancel,
+            };
+            io::copy(&mut input, writer)
+                .map(|_| ())
+                .map_err(zip::result::ZipError::Io)
+                .map_err(|error| {
+                    if cancel.is_cancelled() {
+                        Error::Cancelled
+                    } else {
+                        map_err(error)
+                    }
+                })
+        }
+    }
+}
+
 /// Copies ZIP entries without recompressing them. The caller validates paths,
 /// limits and output content before publishing the staged file.
 pub fn copy_entries(
     source: File,
     output: File,
-    names: &[Option<String>],
-    replacement: Option<(usize, PathBuf, u32)>,
+    spec: &ZipEditSpec<'_>,
     cancel: &CancelToken,
     progress: &mut dyn ProgressSink,
 ) -> Result<()> {
-    let total_bytes = source.metadata()?.len().max(1);
+    let names = spec.names;
+    let replacement = &spec.replacement;
+    let additions = spec.additions;
+    if let Some(comment) = spec.comment {
+        if comment.len() > usize::from(u16::MAX) {
+            return Err(Error::LimitExceeded(
+                "ZIP archive comment exceeds 65535 bytes".into(),
+            ));
+        }
+    }
+    let added_bytes = additions.iter().fold(0u64, |acc, item| match item {
+        ZipAddition::File { source, .. } => {
+            acc.saturating_add(std::fs::metadata(source).map_or(0, |m| m.len()))
+        }
+        ZipAddition::Dir { .. } => acc,
+    });
+    let total_bytes = source.metadata()?.len().saturating_add(added_bytes).max(1);
     let source = Source {
         file: source,
         cancel,
@@ -154,13 +267,17 @@ pub fn copy_entries(
         cancel,
         progress,
         files_done: Rc::clone(&done),
-        files_total: names.iter().filter(|name| name.is_some()).count() as u64,
+        files_total: (names.iter().filter(|name| name.is_some()).count() + additions.len()) as u64,
         bytes_done: 0,
         bytes_total: total_bytes,
         last: None,
     };
     let mut writer = ZipWriter::new(output);
-    writer.set_raw_comment(archive_comment).map_err(map_err)?;
+    if let Some(comment) = spec.comment {
+        writer.set_comment(comment).map_err(map_err)?;
+    } else {
+        writer.set_raw_comment(archive_comment).map_err(map_err)?;
+    }
     if let Some(data) = zip64_extensible_data {
         writer.set_raw_zip64_extensible_data_sector(data);
     }
@@ -227,6 +344,10 @@ pub fn copy_entries(
         }
         done.set(done.get() + 1);
     }
+    for addition in additions {
+        write_addition(&mut writer, addition, cancel)?;
+        done.set(done.get() + 1);
+    }
     let output = writer.finish().map_err(|error| {
         if cancel.is_cancelled() {
             Error::Cancelled
@@ -238,18 +359,33 @@ pub fn copy_entries(
     cancel.check()
 }
 
-/// Writes changed entries and a rebuilt central directory into a staged copy.
-/// Unchanged entries keep pointing at their original local records; only renamed
-/// and replaced entries get new local records.
+/// Writes changed/added entries and a rebuilt central directory into a staged copy.
+/// Unchanged entries keep pointing at their original local records; only renamed,
+/// replaced and added entries get new local records.
 pub fn append_entries(
     source: File,
     output: File,
-    names: &[Option<String>],
-    replacement: Option<(usize, PathBuf, u32)>,
+    spec: &ZipEditSpec<'_>,
     cancel: &CancelToken,
     progress: &mut dyn ProgressSink,
 ) -> Result<()> {
-    let total_bytes = source.metadata()?.len().max(1);
+    let names = spec.names;
+    let replacement = &spec.replacement;
+    let additions = spec.additions;
+    if let Some(comment) = spec.comment {
+        if comment.len() > usize::from(u16::MAX) {
+            return Err(Error::LimitExceeded(
+                "ZIP archive comment exceeds 65535 bytes".into(),
+            ));
+        }
+    }
+    let added_bytes = additions.iter().fold(0u64, |acc, item| match item {
+        ZipAddition::File { source, .. } => {
+            acc.saturating_add(std::fs::metadata(source).map_or(0, |m| m.len()))
+        }
+        ZipAddition::Dir { .. } => acc,
+    });
+    let total_bytes = source.metadata()?.len().saturating_add(added_bytes).max(1);
     let source = Source {
         file: source,
         cancel,
@@ -279,7 +415,9 @@ pub fn append_entries(
                     })
                 })
         })
-        .count() as u64;
+        .count() as u64
+        + additions.len() as u64
+        + u64::from(spec.comment.is_some());
     let done = Rc::new(Cell::new(0));
     let output = Output {
         file: output,
@@ -298,6 +436,9 @@ pub fn append_entries(
             map_err(error)
         }
     })?;
+    if let Some(comment) = spec.comment {
+        writer.set_comment(comment).map_err(map_err)?;
+    }
 
     // Remove superseded central-directory records before adding their new names.
     // The source reader stays separate, so renamed payloads remain available.
@@ -381,6 +522,11 @@ pub fn append_entries(
         } else {
             continue;
         }
+        done.set(done.get().saturating_add(1));
+    }
+
+    for addition in additions {
+        write_addition(&mut writer, addition, cancel)?;
         done.set(done.get().saturating_add(1));
     }
 

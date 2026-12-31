@@ -332,6 +332,10 @@ language_ar	Árabe
 language_pt	Portugués
 language_ru	Ruso
 settings_title	Ajustes
+settings_section_general	General
+settings_section_archive	Archivos comprimidos
+settings_section_privacy	Privacidad y seguridad
+settings_section_updates	Actualizaciones
 settings_hint	Los cambios se guardan al instante.
 settings_done	Listo
 settings_appearance	Apariencia
@@ -393,3 +397,131 @@ compare_changed	Contenido modificado
 compare_type_changed	Tipo modificado
 compare_not_compared	Destino del enlace no comparado
 compare_more	Hay {count} diferencias más sin mostrar (máximo 500 elementos)
+settings_default_format	Formato de archivo predeterminado
+settings_default_level	Nivel de compresión predeterminado
+settings_threads	Hilos predeterminados
+settings_threads_auto	Automático
+settings_symlinks	Enlaces simbólicos
+settings_symlinks_skip	Omitir
+settings_symlinks_preserve	Conservar enlaces seguros
+settings_symlinks_follow	Seguir destinos
+settings_scan_duplicates	Buscar duplicados antes de comprimir
+settings_scan_duplicates_hint	Detecta archivos idénticos mediante hash de contenido antes de crear un archivo.
+settings_bomb_limits	Límites contra bombas de compresión
+settings_max_ratio	Relación máxima
+settings_ratio_above	Comprobar desde
+settings_max_total	Tamaño descomprimido máximo
+settings_current_version	Versión actual: {version}
+update_check_now	Buscar actualizaciones ahora
+update_checking	Buscando actualizaciones…
+update_up_to_date	Ya tienes la última versión.
+update_available_detail	Actualización {version} disponible
+update_install_now	Descargar e instalar
+update_notes	Notas de la versión
+about_button	Acerca de RustZIP y licencias…
+about_title	Acerca de RustZIP
+about_subtitle	Versión {version} · Licencia: MIT OR Apache-2.0
+about_components	Componentes principales de código abierto: Rust, GPUI Kit, zip, sevenz-rust2, flate2, zstd, liblzma, bzip2, lz4_flex, hayro, symphonia, rodio, libarchive. La extracción opcional de solo lectura de RAR usa unRAR y nunca crea archivos RAR.
+compress_output_dir	Guardar en
+compress_change_dir	Cambiar…
+compress_sources_label	Elementos a comprimir ({count})
+compress_add_files	Añadir archivos…
+compress_add_folder	Añadir carpeta…
+compress_advanced	Opciones avanzadas
+compress_method	Método de compresión
+compress_method_auto	Automático
+compress_encrypt_headers	Cifrar nombres de archivo (7z)
+compress_exclude_label	Patrones de exclusión (separados por comas, ej. .DS_Store, .git, node_modules/**)
+compress_comment_label	Comentario del archivo (ZIP)
+compress_skip_duplicates	Omitir análisis de duplicados esta vez
+compress_delete_sources	Verificar y mover orígenes a la Papelera
+compress_delete_sources_warn	Los archivos de origen solo se mueven a la Papelera tras escribir y verificar completamente el archivo.
+compress_estimate	Origen {size} ({files} archivos) · salida estimada ~{est}
+compress_delete_confirm_title	¿Mover los orígenes a la Papelera tras verificar?
+compress_delete_confirm_lead	Tras verificar el archivo, {count} elementos de origen se moverán a la Papelera.
+compress_trashed_sources	Archivo verificado; los elementos de origen se movieron a la Papelera.
+toolbar_tree	Árbol de carpetas
+toolbar_more	Más
+action_new_folder	Nueva carpeta…
+action_move_to	Mover a carpeta…
+action_archive_comment	Comentario del archivo…
+action_change_password	Cambiar / quitar contraseña…
+action_hash_entry	Calcular suma de verificación…
+action_extract_each	Extraer cada uno en su carpeta ({count})
+tree_root	Raíz
+detail_method	Método
+detail_crc32	CRC32
+detail_link_target	Destino del enlace
+detail_solid	Archivo sólido
+detail_comment	Comentario
+dialog_mkdir_title	Nueva carpeta en el archivo
+dialog_mkdir_hint	Introduce un nombre de carpeta o ruta relativa (p. ej., docs/2026).
+dialog_move_title	Mover elementos a una carpeta
+dialog_move_hint	Introduce la ruta de destino (vacía para la raíz) o elige una carpeta debajo.
+dialog_comment_title	Comentario del archivo ZIP
+dialog_comment_hint	Al guardar se actualiza el comentario; déjalo vacío para borrarlo.
+dialog_change_pw_title	Cambiar o quitar contraseña
+dialog_change_pw_hint	Introduce una nueva contraseña para volver a cifrar el archivo o déjala vacía para quitar el cifrado.
+hash_verify_title	Suma de verificación de entrada
+hash_verify_placeholder	Pega el valor hexadecimal esperado de CRC32 / SHA-256 / BLAKE3…
+hash_verify_match	Coincide ({algo})
+hash_verify_mismatch	No coincide
+preview_expand	Ampliar vista previa (Espacio)
+preview_page	Página {page} / {total}
+preview_prev_page	Anterior
+preview_next_page	Siguiente
+audio_pause	Pausar
+audio_resume	Reanudar
+compare_pick_file	Elegir otro archivo comprimido…
+compare_text_diff	Ver diferencias
+compare_diff_loading	Cargando diferencias de texto…
+compare_diff_unavailable	No se puede mostrar una comparación de texto para esta entrada.
+compare_extract_diffs	Extraer archivos diferentes…
+compare_no_extractable	No hay archivos añadidos ni modificados para extraer del archivo derecho.
+vault_export	Exportar bóveda…
+vault_import	Importar bóveda…
+vault_export_title	Exportar bóveda cifrada
+vault_export_lead	Todas las contraseñas y huellas de archivos se guardarán en un archivo .rzvault cifrado de extremo a extremo.
+vault_import_title	Importar bóveda cifrada
+vault_import_lead	Introduce la frase de acceso para descifrar el archivo .rzvault y combinarlo con tu libreta local.
+vault_passphrase	Frase de acceso de la bóveda
+vault_passphrase_confirm	Confirmar frase de acceso
+vault_passphrase_hint	Guarda bien esta frase de acceso; si la olvidas, no podrá recuperarse.
+vault_passphrase_required	Introduce una frase de acceso para la bóveda.
+vault_passphrase_mismatch	Las frases de acceso no coinciden.
+vault_export_done	Se exportaron {count} entradas cifradas.
+vault_import_done	Importación completa: {added} añadidas, {updated} actualizadas, {removed} eliminadas.
+vault_wrong_passphrase	Frase de acceso incorrecta o archivo de bóveda dañado.
+vault_transfer_failed	Error en la operación de bóveda: {detail}
+vault_sync_settings	Sincronización…
+vault_sync_now	Sincronizar ahora
+vault_syncing	Sincronizando…
+vault_sync_title	Sincronización WebDAV cifrada
+vault_sync_lead	Tu libreta de contraseñas se cifra localmente de extremo a extremo antes de subirla a tu propio WebDAV (como Jianguoyun, Nextcloud o un servidor propio). RustZIP no aloja cuentas ni accede a tus secretos.
+vault_sync_enable	Activar sincronización WebDAV
+vault_sync_enable_hint	Sincroniza tu libreta cifrada entre dispositivos usando tu propio almacenamiento WebDAV HTTPS.
+vault_sync_auto	Sincronización automática en segundo plano
+vault_sync_auto_hint	Descarga y combina automáticamente al iniciar y tras modificar contraseñas.
+vault_sync_url	URL WebDAV (HTTPS)
+vault_sync_url_placeholder	https://dav.jianguoyun.com/dav/
+vault_sync_username	Usuario
+vault_sync_password	Contraseña WebDAV / de aplicación
+vault_sync_remote_path	Ruta remota de la bóveda
+vault_sync_passphrase	Frase de cifrado de sincronización
+vault_sync_credentials_hint	Tu contraseña WebDAV y la frase de sincronización se guardan solo en el llavero del sistema y nunca en archivos de configuración. Usa la misma frase en todos los dispositivos.
+vault_sync_test	Probar conexión
+vault_sync_testing	Probando…
+vault_sync_test_ok	Conexión correcta. Listo para sincronizar.
+vault_sync_done	Sincronización completada: {total} entradas ({added} añadidas, {updated} actualizadas, {removed} eliminadas).
+vault_sync_status_synced	Sincronización WebDAV activada · Última sincronización: {time}
+vault_sync_status_ready	Sincronización WebDAV activada · Aún sin sincronizar
+vault_sync_err_config	Configuración de sincronización incompleta o inválida (se requiere HTTPS y sin credenciales en la URL).
+vault_sync_err_auth	Error de autenticación WebDAV. Comprueba el usuario y la contraseña de aplicación.
+vault_sync_err_rate	Límite de solicitudes de WebDAV alcanzado. Inténtalo más tarde.
+vault_sync_err_passphrase	No se pudo descifrar la bóveda remota: la frase de sincronización no coincide entre dispositivos.
+vault_sync_err_corrupt	El archivo de bóveda remoto está dañado o no es compatible.
+vault_sync_err_limit	La bóveda remota supera el límite de seguridad de 4 MiB.
+vault_sync_err_conflict	La bóveda remota cambió en otro dispositivo. Pulsa Sincronizar ahora para reintentar.
+vault_sync_err_network	Error de conexión de red. Comprueba la dirección del servidor y tu conexión.
+settings_password_sync	Sincronización y respaldo de contraseñas…
+password_fingerprint_hint	Registra automáticamente huellas de contenido y nombres de archivos para coincidir contraseñas incluso tras renombrar o sincronizar entre dispositivos.

@@ -23,8 +23,11 @@ pub mod update;
 pub mod update_install;
 pub mod update_package;
 pub mod update_runtime;
+pub mod vault_crypto;
+pub mod vault_sync;
 
 pub use rz_engine::{TransformOptions, TransformReport};
 pub use rz_formats::OutputFormat;
-pub use settings::{OnConflict, Settings, Theme};
+pub use rz_platform::single_instance;
+pub use settings::{OnConflict, PasswordSyncSettings, Settings, Theme};
 pub use tasks::{Event, JobSpec, TaskId, TaskInfo, TaskManager, TaskState};

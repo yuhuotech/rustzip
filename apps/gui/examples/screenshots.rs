@@ -338,6 +338,16 @@ fn main() {
             v.open_settings(cx);
         });
         shoot(&mut cx, handle, &out_dir, &format!("{tag}-7-settings"));
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.click("settings-section-archive", cx);
+        })
+        .unwrap();
+        shoot(
+            &mut cx,
+            handle,
+            &out_dir,
+            &format!("{tag}-7b-settings-archive"),
+        );
         act(&mut cx, handle, &view, |v, _, cx| {
             v.close_overlay(cx);
             v.show_first_run_notice(cx);

@@ -41,6 +41,12 @@ pub struct Row {
     pub items: usize,
     /// Index into the entry list, or `None` for folders the archive never lists itself.
     pub entry: Option<usize>,
+    /// Symbolic link target, when `kind == RowKind::Link` and the format provides it.
+    pub link_target: Option<String>,
+    /// Compression method reported by the format (e.g. `"Deflate"`, `"LZMA2"`).
+    pub method: Option<String>,
+    /// CRC-32 checksum reported by the format, when available.
+    pub crc32: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,6 +77,8 @@ pub struct ArchiveTree {
     /// folder path -> totals of everything below it.
     totals: HashMap<String, Totals>,
     all: Totals,
+    comment: Option<String>,
+    solid: bool,
 }
 
 fn join(dir: &str, name: &str) -> String {
@@ -154,7 +162,54 @@ impl ArchiveTree {
             dirs,
             totals,
             all,
+            comment: None,
+            solid: false,
         }
+    }
+
+    pub fn with_metadata(mut self, comment: Option<String>, solid: bool) -> Self {
+        self.comment = comment;
+        self.solid = solid;
+        self
+    }
+
+    pub fn comment(&self) -> Option<&str> {
+        self.comment.as_deref()
+    }
+
+    pub fn is_solid(&self) -> bool {
+        self.solid
+    }
+
+    /// Returns all unique non-empty directory paths in sorted order for tree views.
+    pub fn directories(&self) -> Vec<String> {
+        self.dirs
+            .keys()
+            .filter(|dir| !dir.is_empty())
+            .cloned()
+            .collect()
+    }
+
+    /// Returns direct child folder names under `dir` (sorted).
+    pub fn child_dirs(&self, dir: &str) -> Vec<String> {
+        let dir = clean_path(dir);
+        self.dirs
+            .get(&dir)
+            .map(|children| {
+                children
+                    .iter()
+                    .filter(|(_, node)| node.kind == RowKind::Dir)
+                    .map(|(name, _)| name.clone())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Primary compression method seen across file entries, if uniform or available.
+    pub fn primary_method(&self) -> Option<&str> {
+        self.entries
+            .iter()
+            .find_map(|entry| entry.method.as_deref())
     }
 
     pub fn entries(&self) -> &[Entry] {
@@ -198,6 +253,9 @@ impl ArchiveTree {
             encrypted: e.is_some_and(|e| e.encrypted),
             items,
             entry: node.entry,
+            link_target: e.and_then(|e| e.link_target.clone()),
+            method: e.and_then(|e| e.method.clone()),
+            crc32: e.and_then(|e| e.crc32),
         }
     }
 
@@ -429,6 +487,7 @@ mod tests {
             modified: Some(1_700_000_000),
             encrypted: false,
             unix_mode: None,
+            ..Entry::default()
         }
     }
 

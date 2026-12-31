@@ -332,6 +332,10 @@ language_ar	العربية
 language_pt	البرتغالية
 language_ru	الروسية
 settings_title	الإعدادات
+settings_section_general	عام
+settings_section_archive	الأرشيف
+settings_section_privacy	الخصوصية والأمان
+settings_section_updates	التحديثات
 settings_hint	تُحفظ التغييرات فورًا.
 settings_done	تم
 settings_appearance	المظهر
@@ -393,3 +397,131 @@ compare_changed	تغير المحتوى
 compare_type_changed	تغير النوع
 compare_not_compared	لم تتم مقارنة هدف الرابط
 compare_more	هناك {count} اختلافات أخرى غير معروضة (الحد الأقصى 500 عنصر)
+settings_default_format	التنسيق الافتراضي للأرشيف
+settings_default_level	مستوى الضغط الافتراضي
+settings_threads	عدد المسارات الافتراضي
+settings_threads_auto	تلقائي
+settings_symlinks	سياسة الروابط الرمزية
+settings_symlinks_skip	تخطي
+settings_symlinks_preserve	الاحتفاظ بالروابط الآمنة
+settings_symlinks_follow	اتباع الأهداف
+settings_scan_duplicates	فحص الملفات المكررة قبل الضغط
+settings_scan_duplicates_hint	اكتشاف الملفات المتطابقة عبر بصمة المحتوى قبل إنشاء الأرشيف.
+settings_bomb_limits	حدود الحماية من قنابل الضغط
+settings_max_ratio	أقصى نسبة ضغط
+settings_ratio_above	حد الفحص
+settings_max_total	أقصى حجم إجمالي للاستخراج
+settings_current_version	الإصدار الحالي: {version}
+update_check_now	التحقق من التحديثات الآن
+update_checking	جارٍ التحقق من التحديثات…
+update_up_to_date	لديك أحدث إصدار بالفعل.
+update_available_detail	الإصدار {version} متاح للتحديث
+update_install_now	تنزيل وتثبيت
+update_notes	ملاحظات الإصدار
+about_button	حول RustZIP والتراخيص…
+about_title	حول RustZIP
+about_subtitle	الإصدار {version} · الترخيص: MIT OR Apache-2.0
+about_components	المكونات مفتوحة المصدر الأساسية: Rust وGPUI Kit وzip وsevenz-rust2 وflate2 وzstd وliblzma وbzip2 وlz4_flex وhayro وsymphonia وrodio وlibarchive. يستخدم فك ضغط RAR للقراءة فقط ميزة unRAR الاختيارية ولا ينشئ أرشيفات RAR أبدًا.
+compress_output_dir	الحفظ في
+compress_change_dir	تغيير…
+compress_sources_label	العناصر المراد ضغطها ({count})
+compress_add_files	إضافة ملفات…
+compress_add_folder	إضافة مجلد…
+compress_advanced	خيارات متقدمة
+compress_method	خوارزمية الضغط
+compress_method_auto	تلقائي
+compress_encrypt_headers	تشفير أسماء الملفات (7z)
+compress_exclude_label	أنماط الاستبعاد (مفصولة بفواصل مثل .DS_Store, .git, node_modules/**)
+compress_comment_label	تعليق الأرشيف (ZIP)
+compress_skip_duplicates	تخطي فحص التكرارات لهذا الأرشيف
+compress_delete_sources	التحقق من الأرشيف ونقل المصادر إلى المهملات
+compress_delete_sources_warn	يتم نقل المصادر إلى المهملات فقط بعد كتابة الأرشيف والتحقق منه بالكامل.
+compress_estimate	المصدر {size} ({files} ملفات) · الحجم المتوقع ~{est}
+compress_delete_confirm_title	نقل المصادر إلى المهملات بعد التحقق؟
+compress_delete_confirm_lead	بعد التحقق من الأرشيف سيتم نقل {count} عناصر مصدر محددة إلى المهملات.
+compress_trashed_sources	تم التحقق من الأرشيف ونقل المصادر إلى المهملات.
+toolbar_tree	شجرة المجلدات
+toolbar_more	المزيد
+action_new_folder	مجلد جديد…
+action_move_to	نقل إلى مجلد…
+action_archive_comment	تعليق الأرشيف…
+action_change_password	تغيير / إزالة كلمة المرور…
+action_hash_entry	حساب بصمة العنصر…
+action_extract_each	استخراج كل أرشيف إلى مجلده ({count})
+tree_root	الجذر
+detail_method	طريقة الضغط
+detail_crc32	CRC32
+detail_link_target	هدف الرابط
+detail_solid	أرشيف صلب
+detail_comment	التعليق
+dialog_mkdir_title	مجلد جديد داخل الأرشيف
+dialog_mkdir_hint	أدخل اسم المجلد أو مسارًا نسبيًا (مثل docs/2026).
+dialog_move_title	نقل العناصر إلى مجلد
+dialog_move_hint	أدخل مسار المجلد الوجهة (اتركه فارغًا للجذر) أو اختر مجلدًا أدناه.
+dialog_comment_title	تعليق أرشيف ZIP
+dialog_comment_hint	سيؤدي الحفظ إلى تحديث تعليق الأرشيف؛ اتركه فارغًا لمسحه.
+dialog_change_pw_title	تغيير أو إزالة كلمة المرور
+dialog_change_pw_hint	أدخل كلمة مرور جديدة لإعادة تشفير الأرشيف، أو اتركها فارغة لإزالة التشفير.
+hash_verify_title	بصمة العنصر والتحقق
+hash_verify_placeholder	ألصق قيمة CRC32 / SHA-256 / BLAKE3 المتوقعة للتحقق…
+hash_verify_match	متطابق ({algo})
+hash_verify_mismatch	غير متطابق
+preview_expand	توسيع المعاينة (Space)
+preview_page	صفحة {page} / {total}
+preview_prev_page	السابقة
+preview_next_page	التالية
+audio_pause	إيقاف مؤقت
+audio_resume	استئناف
+compare_pick_file	اختيار ملف أرشيف آخر…
+compare_text_diff	عرض الفروقات
+compare_diff_loading	جارٍ تحميل الفروقات النصية…
+compare_diff_unavailable	تعذر عرض الفروقات النصية لهذا العنصر.
+compare_extract_diffs	استخراج الملفات المختلفة…
+compare_no_extractable	لا توجد ملفات مضافة أو متغيرة يمكن استخراجها من الأرشيف الأيمن.
+vault_export	تصدير الخزنة…
+vault_import	استيراد الخزنة…
+vault_export_title	تصدير خزنة كلمات المرور المشفرة
+vault_export_lead	سيتم حفظ جميع كلمات المرور وبصمات الأرشيفات في ملف ‎.rzvault مشفر من طرف إلى طرف.
+vault_import_title	استيراد خزنة كلمات المرور المشفرة
+vault_import_lead	أدخل عبارة المرور لفك تشفير ملف ‎.rzvault ودمجه مع دفتر كلمات المرور المحلي.
+vault_passphrase	عبارة مرور الخزنة
+vault_passphrase_confirm	تأكيد عبارة المرور
+vault_passphrase_hint	احتفظ بهذه العبارة في مكان آمن؛ لا يمكن استعادتها عند نسيانها.
+vault_passphrase_required	أدخل عبارة مرور الخزنة.
+vault_passphrase_mismatch	عبارتا المرور غير متطابقتين.
+vault_export_done	تم تصدير {count} عنصرًا مشفرًا.
+vault_import_done	اكتمل الاستيراد: أضيف {added}، حُدّث {updated}، أُزيل {removed}.
+vault_wrong_passphrase	عبارة المرور غير صحيحة أو ملف الخزنة تالف.
+vault_transfer_failed	فشلت عملية الخزنة: {detail}
+vault_sync_settings	المزامنة السحابية…
+vault_sync_now	مزامنة الآن
+vault_syncing	جارٍ المزامنة…
+vault_sync_title	مزامنة WebDAV المشفرة
+vault_sync_lead	يُشفّر دفتر كلمات المرور محليًا من طرف إلى طرف قبل رفعه إلى مساحة WebDAV الخاصة بك (مثل Jianguoyun أو Nextcloud أو خادم ذاتي). لا يستضيف RustZIP حسابات ولا يطّلع على أسرارك.
+vault_sync_enable	تفعيل مزامنة WebDAV السحابية
+vault_sync_enable_hint	زامِن دفتر كلمات المرور المشفر بين أجهزتك عبر مساحة WebDAV HTTPS الخاصة بك.
+vault_sync_auto	المزامنة التلقائية في الخلفية
+vault_sync_auto_hint	السحب والدمج تلقائيًا عند بدء التشغيل وبعد تعديل كلمات المرور.
+vault_sync_url	عنوان WebDAV ‏(HTTPS)
+vault_sync_url_placeholder	https://dav.jianguoyun.com/dav/
+vault_sync_username	اسم المستخدم
+vault_sync_password	كلمة مرور WebDAV / التطبيق
+vault_sync_remote_path	المسار البعيد للخزنة
+vault_sync_passphrase	عبارة التشفير الرئيسية للمزامنة
+vault_sync_credentials_hint	تُحفظ كلمة مرور WebDAV وعبارة التشفير في سلسلة مفاتيح النظام فقط ولا تُكتب في ملفات الإعدادات. استخدم نفس العبارة على جميع الأجهزة.
+vault_sync_test	اختبار الاتصال
+vault_sync_testing	جارٍ الاختبار…
+vault_sync_test_ok	نجح الاتصال. جاهز للمزامنة.
+vault_sync_done	اكتملت المزامنة: {total} عنصرًا (أضيف {added}، حُدّث {updated}، أُزيل {removed}).
+vault_sync_status_synced	مزامنة WebDAV مفعلة · آخر مزامنة: {time}
+vault_sync_status_ready	مزامنة WebDAV مفعلة · لم تتم المزامنة بعد
+vault_sync_err_config	إعدادات المزامنة غير مكتملة أو غير صالحة (يلزم HTTPS وعدم تضمين بيانات الاعتماد في الرابط).
+vault_sync_err_auth	فشل توثيق WebDAV. تحقق من اسم المستخدم وكلمة مرور التطبيق.
+vault_sync_err_rate	تم بلوغ حد طلبات خادم WebDAV. حاول لاحقًا.
+vault_sync_err_passphrase	تعذر فك تشفير الخزنة البعيدة: عبارة المزامنة غير متطابقة بين الأجهزة.
+vault_sync_err_corrupt	ملف الخزنة البعيد تالف أو بصيغة غير مدعومة.
+vault_sync_err_limit	تتجاوز الخزنة البعيدة حد الأمان البالغ 4 MiB.
+vault_sync_err_conflict	تم تعديل الخزنة البعيدة من جهاز آخر في الوقت نفسه. انقر على مزامنة الآن للمحاولة مجددًا.
+vault_sync_err_network	فشل الاتصال بالشبكة. تحقق من عنوان الخادم والاتصال.
+settings_password_sync	مزامنة ونسخ احتياطي لكلمات المرور…
+password_fingerprint_hint	يسجل تلقائيًا بصمات محتوى الأرشيف وأسماء الملفات لمطابقة كلمات المرور حتى بعد إعادة التسمية أو المزامنة بين الأجهزة.

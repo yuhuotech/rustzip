@@ -332,6 +332,10 @@ language_ar	Арабский
 language_pt	Португальский
 language_ru	Русский
 settings_title	Настройки
+settings_section_general	Общие
+settings_section_archive	Архивы
+settings_section_privacy	Конфиденциальность и безопасность
+settings_section_updates	Обновления
 settings_hint	Изменения сохраняются сразу.
 settings_done	Готово
 settings_appearance	Внешний вид
@@ -393,3 +397,131 @@ compare_changed	Содержимое изменено
 compare_type_changed	Тип изменен
 compare_not_compared	Цель символической ссылки не сравнена
 compare_more	Еще {count} различий не показано (максимум 500 элементов)
+settings_default_format	Формат архива по умолчанию
+settings_default_level	Уровень сжатия по умолчанию
+settings_threads	Потоки по умолчанию
+settings_threads_auto	Авто
+settings_symlinks	Символические ссылки
+settings_symlinks_skip	Пропускать
+settings_symlinks_preserve	Сохранять безопасные ссылки
+settings_symlinks_follow	Упаковывать цели
+settings_scan_duplicates	Проверять дубликаты перед сжатием
+settings_scan_duplicates_hint	Искать одинаковые файлы по хешу содержимого перед созданием архива.
+settings_bomb_limits	Ограничения от архивных бомб
+settings_max_ratio	Макс. коэффициент
+settings_ratio_above	Порог проверки
+settings_max_total	Макс. объём распаковки
+settings_current_version	Текущая версия: {version}
+update_check_now	Проверить обновления сейчас
+update_checking	Проверка обновлений…
+update_up_to_date	У вас уже установлена последняя версия.
+update_available_detail	Доступно обновление {version}
+update_install_now	Скачать и установить
+update_notes	Список изменений
+about_button	О RustZIP и лицензиях…
+about_title	О RustZIP
+about_subtitle	Версия {version} · Лицензия: MIT OR Apache-2.0
+about_components	Основные компоненты с открытым кодом: Rust, GPUI Kit, zip, sevenz-rust2, flate2, zstd, liblzma, bzip2, lz4_flex, hayro, symphonia, rodio, libarchive. Опциональное чтение RAR использует unRAR и не создаёт архивы RAR.
+compress_output_dir	Сохранить в
+compress_change_dir	Изменить…
+compress_sources_label	Элементы для сжатия ({count})
+compress_add_files	Добавить файлы…
+compress_add_folder	Добавить папку…
+compress_advanced	Дополнительные параметры
+compress_method	Метод сжатия
+compress_method_auto	Авто
+compress_encrypt_headers	Шифровать имена файлов (7z)
+compress_exclude_label	Маски исключения (через запятую, напр. .DS_Store, .git, node_modules/**)
+compress_comment_label	Комментарий архива (ZIP)
+compress_skip_duplicates	Пропустить проверку дубликатов в этот раз
+compress_delete_sources	Проверить архив и переместить исходники в Корзину
+compress_delete_sources_warn	Исходные файлы переносятся в Корзину только после полной записи и проверки архива.
+compress_estimate	Исходные данные {size} ({files} файлов) · оценка ~{est}
+compress_delete_confirm_title	Переместить исходники в Корзину после проверки?
+compress_delete_confirm_lead	После проверки архива {count} выбранных исходных элементов будут перемещены в Корзину.
+compress_trashed_sources	Архив проверен; исходные файлы перемещены в Корзину.
+toolbar_tree	Дерево папок
+toolbar_more	Ещё
+action_new_folder	Новая папка…
+action_move_to	Переместить в папку…
+action_archive_comment	Комментарий архива…
+action_change_password	Изменить / убрать пароль…
+action_hash_entry	Вычислить контрольную сумму…
+action_extract_each	Распаковать каждый в свою папку ({count})
+tree_root	Корень
+detail_method	Метод
+detail_crc32	CRC32
+detail_link_target	Цель ссылки
+detail_solid	Непрерывный архив
+detail_comment	Комментарий
+dialog_mkdir_title	Новая папка в архиве
+dialog_mkdir_hint	Введите имя папки или относительный путь (например, docs/2026).
+dialog_move_title	Переместить элементы в папку
+dialog_move_hint	Введите путь назначения (пусто для корня) или выберите папку ниже.
+dialog_comment_title	Комментарий ZIP-архива
+dialog_comment_hint	Сохранение обновит комментарий; оставьте поле пустым для очистки.
+dialog_change_pw_title	Изменить или убрать пароль
+dialog_change_pw_hint	Введите новый пароль для перешифрования архива или оставьте пустым для снятия шифрования.
+hash_verify_title	Контрольная сумма и сверка
+hash_verify_placeholder	Вставьте ожидаемый CRC32 / SHA-256 / BLAKE3 для сверки…
+hash_verify_match	Совпадает ({algo})
+hash_verify_mismatch	Не совпадает
+preview_expand	Увеличить предпросмотр (Пробел)
+preview_page	Страница {page} / {total}
+preview_prev_page	Назад
+preview_next_page	Далее
+audio_pause	Пауза
+audio_resume	Продолжить
+compare_pick_file	Выбрать другой архив…
+compare_text_diff	Показать отличия
+compare_diff_loading	Загрузка текстовых отличий…
+compare_diff_unavailable	Невозможно показать текстовые отличия для этого элемента.
+compare_extract_diffs	Извлечь отличающиеся файлы…
+compare_no_extractable	В правом архиве нет добавленных или изменённых файлов для извлечения.
+vault_export	Экспорт хранилища…
+vault_import	Импорт хранилища…
+vault_export_title	Экспорт зашифрованного хранилища
+vault_export_lead	Все пароли и отпечатки архивов будут сохранены в файле .rzvault со сквозным шифрованием.
+vault_import_title	Импорт зашифрованного хранилища
+vault_import_lead	Введите парольную фразу для расшифровки файла .rzvault и объединения с локальной книгой паролей.
+vault_passphrase	Парольная фраза хранилища
+vault_passphrase_confirm	Подтвердите парольную фразу
+vault_passphrase_hint	Надёжно сохраните эту фразу: при утере восстановить данные невозможно.
+vault_passphrase_required	Введите парольную фразу хранилища.
+vault_passphrase_mismatch	Парольные фразы не совпадают.
+vault_export_done	Экспортировано зашифрованных записей: {count}.
+vault_import_done	Импорт завершён: добавлено {added}, обновлено {updated}, удалено {removed}.
+vault_wrong_passphrase	Неверная парольная фраза или повреждённый файл хранилища.
+vault_transfer_failed	Ошибка операции с хранилищем: {detail}
+vault_sync_settings	Облачная синхронизация…
+vault_sync_now	Синхронизировать
+vault_syncing	Синхронизация…
+vault_sync_title	Зашифрованная синхронизация WebDAV
+vault_sync_lead	Книга паролей шифруется локально перед отправкой на ваш собственный WebDAV (например, Jianguoyun, Nextcloud или свой сервер). RustZIP не хранит учётные записи и не видит ваши секреты.
+vault_sync_enable	Включить синхронизацию WebDAV
+vault_sync_enable_hint	Синхронизируйте зашифрованную книгу паролей между устройствами через свой HTTPS WebDAV.
+vault_sync_auto	Автоматическая фоновая синхронизация
+vault_sync_auto_hint	Автоматически загружать и объединять при запуске и после изменения паролей.
+vault_sync_url	URL WebDAV (HTTPS)
+vault_sync_url_placeholder	https://dav.jianguoyun.com/dav/
+vault_sync_username	Имя пользователя
+vault_sync_password	Пароль WebDAV / приложения
+vault_sync_remote_path	Удалённый путь к хранилищу
+vault_sync_passphrase	Мастер-фраза шифрования синхронизации
+vault_sync_credentials_hint	Пароль WebDAV и мастер-фраза хранятся только в системной связке ключей и не записываются в настройки. Используйте одну и ту же фразу на всех устройствах.
+vault_sync_test	Проверить подключение
+vault_sync_testing	Проверка…
+vault_sync_test_ok	Подключение успешно. Можно синхронизировать.
+vault_sync_done	Синхронизация завершена: всего {total} (добавлено {added}, обновлено {updated}, удалено {removed}).
+vault_sync_status_synced	Синхронизация WebDAV включена · Последняя: {time}
+vault_sync_status_ready	Синхронизация WebDAV включена · Ещё не синхронизировано
+vault_sync_err_config	Неполная или неверная конфигурация синхронизации (нужен HTTPS, без учётных данных в URL).
+vault_sync_err_auth	Ошибка аутентификации WebDAV. Проверьте имя пользователя и пароль приложения.
+vault_sync_err_rate	Достигнут лимит запросов сервера WebDAV. Повторите позже.
+vault_sync_err_passphrase	Не удалось расшифровать удалённое хранилище: мастер-фраза не совпадает между устройствами.
+vault_sync_err_corrupt	Удалённый файл хранилища повреждён или имеет неподдерживаемый формат.
+vault_sync_err_limit	Удалённое хранилище превышает безопасный лимит 4 МиБ.
+vault_sync_err_conflict	Удалённое хранилище изменено с другого устройства. Нажмите «Синхронизировать» для повтора.
+vault_sync_err_network	Ошибка сетевого подключения. Проверьте адрес сервера и соединение.
+settings_password_sync	Синхронизация и резервное копирование паролей…
+password_fingerprint_hint	Автоматически сохраняет отпечатки содержимого и имена архивов для подбора паролей даже после переименования или синхронизации.

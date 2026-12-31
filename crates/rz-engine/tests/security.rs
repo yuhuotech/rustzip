@@ -515,6 +515,7 @@ mod link_defense {
                     modified: None,
                     encrypted: false,
                     unix_mode: None,
+                    ..Entry::default()
                 },
                 Entry {
                     index: 1,
@@ -525,6 +526,7 @@ mod link_defense {
                     modified: None,
                     encrypted: false,
                     unix_mode: None,
+                    ..Entry::default()
                 },
             ])
         }

@@ -61,8 +61,24 @@ pub fn image_format(name: &str) -> Option<ImageFormat> {
     }
 }
 
-/// Whether a file can be shown as plain UTF-8 text without handing it to a renderer.
+/// Whether a file can be shown as plain text without handing it to an HTML or rich renderer.
 pub fn is_text_format(name: &str) -> bool {
+    let base = name.rsplit('/').next().unwrap_or(name).to_ascii_lowercase();
+    if matches!(
+        base.as_str(),
+        "makefile"
+            | "dockerfile"
+            | "readme"
+            | "license"
+            | "licence"
+            | "changelog"
+            | "authors"
+            | ".gitignore"
+            | ".gitattributes"
+            | ".editorconfig"
+    ) {
+        return true;
+    }
     matches!(
         extension(name).as_str(),
         "txt"
@@ -76,6 +92,10 @@ pub fn is_text_format(name: &str) -> bool {
             | "xml"
             | "csv"
             | "tsv"
+            | "ini"
+            | "conf"
+            | "cfg"
+            | "properties"
             | "rs"
             | "py"
             | "go"
@@ -83,22 +103,77 @@ pub fn is_text_format(name: &str) -> bool {
             | "h"
             | "cpp"
             | "hpp"
+            | "cc"
+            | "cxx"
             | "java"
+            | "kt"
+            | "kts"
+            | "swift"
+            | "lua"
+            | "rb"
+            | "pl"
+            | "php"
             | "sh"
+            | "bash"
+            | "zsh"
+            | "bat"
+            | "cmd"
+            | "ps1"
             | "sql"
             | "js"
             | "mjs"
+            | "cjs"
+            | "jsx"
             | "ts"
+            | "tsx"
+            | "vue"
             | "css"
+            | "scss"
+            | "less"
+            | "gradle"
+            | "cmake"
+            | "diff"
+            | "patch"
+            | "dockerfile"
+            | "lock"
     )
 }
 
-/// Decodes bounded preview bytes only when they are text rather than binary data.
+/// Decodes bounded preview bytes when they look like text (UTF-8, UTF-16 with BOM,
+/// or detected legacy encodings such as GB18030/GBK, Shift-JIS, EUC-KR, Big5).
 pub fn decode_text(data: Vec<u8>) -> Option<String> {
+    if data.starts_with(&[0xFF, 0xFE]) && data.len() >= 2 {
+        let (decoded, _, had_errors) = encoding_rs::UTF_16LE.decode(&data[2..]);
+        if !had_errors && !decoded.contains('\0') {
+            return Some(decoded.into_owned());
+        }
+        return None;
+    }
+    if data.starts_with(&[0xFE, 0xFF]) && data.len() >= 2 {
+        let (decoded, _, had_errors) = encoding_rs::UTF_16BE.decode(&data[2..]);
+        if !had_errors && !decoded.contains('\0') {
+            return Some(decoded.into_owned());
+        }
+        return None;
+    }
     if data.contains(&0) {
         return None;
     }
-    let text = String::from_utf8(data).ok()?;
+    if let Ok(text) = String::from_utf8(data.clone()) {
+        return Some(text.strip_prefix('\u{feff}').unwrap_or(&text).to_string());
+    }
+    let mut detector = chardetng::EncodingDetector::new(chardetng::Iso2022JpDetection::Deny);
+    detector.feed(&data, true);
+    let encoding = detector.guess(None, chardetng::Utf8Detection::Deny);
+    let (decoded, _, _) = encoding.decode(&data);
+    let text = decoded.into_owned();
+    let control_count = text
+        .chars()
+        .filter(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+        .count();
+    if control_count * 20 > text.len().max(1) {
+        return None;
+    }
     Some(text.strip_prefix('\u{feff}').unwrap_or(&text).to_string())
 }
 
@@ -261,6 +336,20 @@ mod tests {
             Some("hello")
         );
         assert!(decode_text(vec![b'a', 0, b'b']).is_none());
+        assert!(is_text_format("Makefile"));
+        assert!(is_text_format("src/App.tsx"));
+        assert!(is_text_format("settings.ini"));
+        // GBK encoded "测试中文预览内容"
+        let (gbk_bytes, _, _) = encoding_rs::GB18030.encode("测试中文预览内容\n第二行");
+        assert_eq!(
+            decode_text(gbk_bytes.into_owned()).as_deref(),
+            Some("测试中文预览内容\n第二行")
+        );
+        // UTF-16 LE with BOM for "Hi"
+        assert_eq!(
+            decode_text(vec![0xFF, 0xFE, b'H', 0, b'i', 0]).as_deref(),
+            Some("Hi")
+        );
     }
 
     #[test]

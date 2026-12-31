@@ -1,9 +1,14 @@
-//! `rz` command line. Mirrors the 7z verbs and adds compare, convert, repair and hash.
+//! `rz` command line. Mirrors the 7z verbs and adds edit, compare, convert, repair and hash.
 
+use rz_app::browse::format_time;
 use rz_app::cli as archive_ops;
 use rz_app::hash::HashAlgorithm;
+use rz_app::modify::Edit;
 use rz_app::settings::OnConflict;
-use rz_core::{CancelToken, CreateOptions, EntryKind, Error, Progress, ProgressSink, Result};
+use rz_core::{
+    CancelToken, CompressionMethodChoice, CreateOptions, EntryKind, Error, Progress, ProgressSink,
+    Result, SymlinkPolicy,
+};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -13,27 +18,35 @@ use zeroize::Zeroizing;
 
 const USAGE: &str = "RustZIP\n\n\
 Usage:\n  \
-rz a <archive> <path>... [-l 0-9] [-p -|@file] [-t threads] [-v size] [-d size] [-s size|off] create\n  \
-rz l <archive> [-p -|@file] [-e charset]                        list contents\n  \
-rz x <archive> [-o dir] [-p -|@file] [-t threads] [-e charset] [-y|-n]\n                                                                  extract (-y replace, -n skip existing)\n  \
-rz t <archive> [-p -|@file] [-e charset]                        test integrity\n  \
+rz --version | -V                                                 show version\n  \
+rz a <archive> <path>... [-l 0-9] [-m method] [-p -|@file] [-t threads] [-v size] [-d size] [-s size|off]\n       [--portable] [--verify] [--delete-sources] [--no-encrypt-headers] [--comment text]\n       [-i glob]... [-x glob]... [--symlinks skip|preserve|follow]\n                                                                  create archive\n  \
+rz l <archive> [-p -|@file] [-e charset] [-v|--verbose] [--json]  list contents\n  \
+rz x <archive> [entry-or-glob...] [-o dir] [--smart] [--stdout] [-i glob]... [-x glob]...\n       [--symlinks skip|preserve|follow] [-p -|@file] [-t threads] [-e charset] [-y|-n]\n                                                                  extract with paths\n  \
+rz e <archive> [entry-or-glob...] [-o dir] [--stdout] [-i glob]... [-x glob]...\n       [-p -|@file] [-t threads] [-e charset] [-y|-n]             extract flat (ignore folders)\n  \
+rz t <archive> [-p -|@file] [-e charset]                          test integrity\n  \
+rz u <archive> <path>... [--into dir] [-l 0-9] [-p -|@file] [-e charset] [-t threads]\n                                                                  add/update files in archive\n  \
+rz d <archive> <entry>... [-l 0-9] [-p -|@file] [-e charset] [-t threads]\n                                                                  delete entries from archive\n  \
+rz rn <archive> <old> <new> [-l 0-9] [-p -|@file] [-e charset] [-t threads]\n                                                                  rename entry in archive\n  \
+rz mkdir <archive> <dir> [-l 0-9] [-p -|@file] [-e charset] [-t threads]\n                                                                  create folder in archive\n  \
 rz diff <left> <right> [-p -|@file] [--left-password -|@file] [--right-password -|@file] [-e charset]\n                                                                  compare archive paths and file contents\n  \
-rz c|convert <archive> <output> [-p -|@file] [-q -|@file] [-e charset] [-l 0-9] [-t threads] [-d size] [-s size|off]\n                                                                  convert to output format\n  \
-rz r|repair <archive> <output> [-p -|@file] [-q -|@file] [-e charset] [-l 0-9] [-t threads] [-d size] [-s size|off]\n                                                                  repair ZIP / 7z into a new archive\n\n\
-rz h <file>... [-a sha256|blake3]                             calculate hashes\n\n\
+rz c|convert <archive> <output> [-p -|@file] [-q -|@file] [-e charset] [-l 0-9] [-m method]\n       [-t threads] [-v size] [-d size] [-s size|off] [--portable] [--no-encrypt-headers] [--comment text]\n                                                                  convert to output format\n  \
+rz r|repair <archive> <output> [-p -|@file] [-q -|@file] [-e charset] [-l 0-9] [-m method]\n       [-t threads] [-v size] [-d size] [-s size|off]             repair ZIP / 7z into a new archive\n  \
+rz h <file>... [-a crc32|sha256|blake3]                           calculate hashes\n\n\
 -e names the character set of old zip file names (gbk, shift_jis, euc-kr, ...); it is guessed by default.\n\
--a selects SHA-256 or BLAKE3; omitting it prints both.\n\n\
+-a selects CRC32, SHA-256 or BLAKE3; omitting it prints all three.\n\
+-m selects store, deflate, bzip2, zstd or lzma2 (auto picks the format default).\n\
+-i / -x include or exclude glob patterns (*, ?, **); may be repeated.\n\
 -p - prompts for a password without echoing it; -p @file reads its first line from a file.\n\
 -p is the source password for c / r; -q is the output password for c / r.\n\
 -p applies to both archives in diff; side-specific options override one archive.\n\
--q accepts '-' for a hidden prompt or '@file' for the first line of a password file.\n\n\
--v sets the maximum volume size, e.g. 700M or 2G (ZIP / 7z only).\n\n\
+-v sets the maximum volume size (e.g. 700M or 2G) on a/c/r, or enables verbose columns on l.\n\
 -d sets the LZMA2 dictionary size, e.g. 8M (7z only; bounded by the memory budget).\n\
--s sets the maximum 7z solid block size, e.g. 256M; use 0 for non-solid blocks.\n\n\
+-s sets the maximum 7z solid block size, e.g. 256M; use 0 or off for non-solid blocks.\n\n\
 Create formats: .zip .7z .tar .tar.gz .tar.xz .tar.zst .tar.bz2 .tar.lz4\n\
                 (also .tgz .txz .tzst .tbz2)\n\
                 .gz .xz .zst .bz2 .lz4 (one file)\n\
-Read formats:   all of the above, plus .iso .cab .cpio .ar .lha .lzh .xar .rpm .chm (.deb uses AR)\n\
+Read formats:   all of the above (including .z01/.zip, .zip.001, .7z.001, .tar.*.001 volumes),\n\
+                plus .iso .cab .cpio .ar .lha .lzh .xar .rpm .chm (.deb uses AR)\n\
                 WIM stored/XPRESS/LZX/LZMS, DMG raw/zlib HFS+/APFS,\n\
                 NSIS Copy/Deflate/LZMA/bzip2 (format restrictions apply)\n\
                 .rar is available only when built with the optional `rar` feature\n";
@@ -42,6 +55,7 @@ Read formats:   all of the above, plus .iso .cab .cpio .ar .lha .lzh .xar .rpm .
 struct Args {
     positional: Vec<String>,
     out: Option<PathBuf>,
+    into: Option<String>,
     password: Option<Zeroizing<String>>,
     password_source: Option<PasswordSource>,
     left_password_source: Option<PasswordSource>,
@@ -56,6 +70,19 @@ struct Args {
     dictionary_size: Option<u32>,
     solid_block_size: Option<u64>,
     hash_algorithm: Option<HashAlgorithm>,
+    method: Option<CompressionMethodChoice>,
+    symlinks: Option<SymlinkPolicy>,
+    include_patterns: Vec<String>,
+    exclude_patterns: Vec<String>,
+    comment: Option<String>,
+    portable: bool,
+    verify: bool,
+    delete_sources: bool,
+    no_encrypt_headers: bool,
+    smart: bool,
+    stdout: bool,
+    verbose: bool,
+    json: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -164,7 +191,7 @@ impl Drop for TerminalProgress {
     }
 }
 
-fn parse(args: &[String]) -> std::result::Result<Args, String> {
+fn parse(cmd: &str, args: &[String]) -> std::result::Result<Args, String> {
     let mut a = Args::default();
     let mut it = args.iter();
     while let Some(arg) = it.next() {
@@ -175,6 +202,7 @@ fn parse(args: &[String]) -> std::result::Result<Args, String> {
         };
         match arg.as_str() {
             "-o" => a.out = Some(PathBuf::from(value("-o")?)),
+            "--into" => a.into = Some(value("--into")?),
             "-p" => {
                 let value = value("-p")?;
                 a.password_source = Some(parse_password_source(&value, "-p")?);
@@ -189,16 +217,7 @@ fn parse(args: &[String]) -> std::result::Result<Args, String> {
             }
             "-q" => {
                 let value = value("-q")?;
-                a.output_password_source = Some(if value == "-" {
-                    PasswordSource::Prompt
-                } else if let Some(path) = value.strip_prefix('@').filter(|path| !path.is_empty()) {
-                    PasswordSource::File(PathBuf::from(path))
-                } else {
-                    return Err(
-                        "-q accepts '-' for a hidden prompt or '@file' for an output password file"
-                            .into(),
-                    );
-                });
+                a.output_password_source = Some(parse_password_source(&value, "-q")?);
             }
             "-e" => a.encoding = Some(value("-e")?),
             "-l" => {
@@ -210,6 +229,22 @@ fn parse(args: &[String]) -> std::result::Result<Args, String> {
                         .ok_or_else(|| format!("-l expects 0-9, got {v}"))?,
                 );
             }
+            "-m" | "--method" => {
+                let v = value(arg)?;
+                a.method = Some(match v.to_ascii_lowercase().as_str() {
+                    "auto" => CompressionMethodChoice::Auto,
+                    "store" | "copy" => CompressionMethodChoice::Store,
+                    "deflate" => CompressionMethodChoice::Deflate,
+                    "bzip2" | "bz2" => CompressionMethodChoice::Bzip2,
+                    "zstd" | "zst" => CompressionMethodChoice::Zstd,
+                    "lzma2" => CompressionMethodChoice::Lzma2,
+                    other => {
+                        return Err(format!(
+                            "{arg} expects auto, store, deflate, bzip2, zstd or lzma2, got {other}"
+                        ))
+                    }
+                });
+            }
             "-t" => {
                 let v = value("-t")?;
                 a.threads = Some(
@@ -219,7 +254,10 @@ fn parse(args: &[String]) -> std::result::Result<Args, String> {
                         .ok_or_else(|| format!("-t expects 1-256, got {v}"))?,
                 );
             }
+            "-v" if cmd == "l" => a.verbose = true,
+            "--verbose" => a.verbose = true,
             "-v" => a.volume_size = Some(parse_size("-v", &value("-v")?)?),
+            "--json" => a.json = true,
             "-d" => {
                 let bytes = parse_size("-d", &value("-d")?)?;
                 a.dictionary_size =
@@ -235,11 +273,36 @@ fn parse(args: &[String]) -> std::result::Result<Args, String> {
             }
             "-a" => {
                 a.hash_algorithm = Some(match value("-a")?.to_ascii_lowercase().as_str() {
+                    "crc32" | "crc-32" => HashAlgorithm::Crc32,
                     "sha256" | "sha-256" => HashAlgorithm::Sha256,
                     "blake3" => HashAlgorithm::Blake3,
-                    other => return Err(format!("-a expects sha256 or blake3, got {other}")),
+                    other => {
+                        return Err(format!("-a expects crc32, sha256 or blake3, got {other}"))
+                    }
                 })
             }
+            "-i" | "--include" => a.include_patterns.push(value(arg)?),
+            "-x" | "--exclude" => a.exclude_patterns.push(value(arg)?),
+            "--symlinks" => {
+                let v = value("--symlinks")?;
+                a.symlinks = Some(match v.to_ascii_lowercase().as_str() {
+                    "skip" => SymlinkPolicy::Skip,
+                    "preserve" => SymlinkPolicy::Preserve,
+                    "follow" => SymlinkPolicy::Follow,
+                    other => {
+                        return Err(format!(
+                            "--symlinks expects skip, preserve or follow, got {other}"
+                        ))
+                    }
+                });
+            }
+            "--comment" => a.comment = Some(value("--comment")?),
+            "--portable" => a.portable = true,
+            "--verify" => a.verify = true,
+            "--delete-sources" => a.delete_sources = true,
+            "--no-encrypt-headers" => a.no_encrypt_headers = true,
+            "--smart" => a.smart = true,
+            "--stdout" | "-so" => a.stdout = true,
             "-y" => a.overwrite = Some(OnConflict::Replace),
             "-n" => a.overwrite = Some(OnConflict::Skip),
             f if f.starts_with('-') && f.len() > 1 => return Err(format!("unknown option {f}")),
@@ -302,7 +365,11 @@ fn run(args: &[String]) -> std::result::Result<(), String> {
         print!("{USAGE}");
         return Ok(());
     }
-    let mut a = parse(rest)?;
+    if matches!(cmd.as_str(), "-V" | "--version" | "version") {
+        println!("RustZIP {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
+    let mut a = parse(cmd, rest)?;
     if cmd == "h" {
         if a.password_source.is_some()
             || a.left_password_source.is_some()
@@ -328,9 +395,6 @@ fn run(args: &[String]) -> std::result::Result<(), String> {
         if a.out.is_some() || a.overwrite.is_some() {
             return Err("-o, -y and -n do not apply to conversion or repair".into());
         }
-        if a.volume_size.is_some() {
-            return Err("volume output is not supported for conversion or repair".into());
-        }
         if a.positional.len() != 2 {
             return Err(format!(
                 "{} requires a source archive and a new output path\n\n{USAGE}",
@@ -344,7 +408,10 @@ fn run(args: &[String]) -> std::result::Result<(), String> {
     if a.output_password_source.is_some() {
         return Err("-q is only used by convert and repair".into());
     }
-    if !matches!(cmd.as_str(), "a" | "l" | "x" | "t") {
+    if !matches!(
+        cmd.as_str(),
+        "a" | "l" | "x" | "e" | "t" | "u" | "d" | "rn" | "mkdir"
+    ) {
         return Err(format!("unknown command {cmd}\n\n{USAGE}"));
     }
     let Some(archive) = a.positional.first().map(PathBuf::from) else {
@@ -357,8 +424,13 @@ fn run(args: &[String]) -> std::result::Result<(), String> {
     let result = match cmd.as_str() {
         "a" => add(&archive, &a),
         "l" => list(&archive, &a),
-        "x" => extract_cmd(&archive, &a),
+        "x" => extract_cmd(&archive, &a, false),
+        "e" => extract_cmd(&archive, &a, true),
         "t" => test(&archive, &a),
+        "u" => update_cmd(&archive, &a),
+        "d" => delete_cmd(&archive, &a),
+        "rn" => rename_cmd(&archive, &a),
+        "mkdir" => mkdir_cmd(&archive, &a),
         _ => Err(Error::Unsupported(format!("unknown command {cmd}"))),
     };
     result.map_err(|e| e.to_string())
@@ -440,7 +512,13 @@ fn hash_cmd(args: &Args) -> std::result::Result<(), String> {
         return Err(format!("h: missing file path\n\n{USAGE}"));
     }
     let algorithms = args.hash_algorithm.map_or_else(
-        || vec![HashAlgorithm::Sha256, HashAlgorithm::Blake3],
+        || {
+            vec![
+                HashAlgorithm::Crc32,
+                HashAlgorithm::Sha256,
+                HashAlgorithm::Blake3,
+            ]
+        },
         |algorithm| vec![algorithm],
     );
     let cancel = cancel_token()?;
@@ -471,6 +549,15 @@ fn add(archive: &Path, a: &Args) -> Result<()> {
         volume_size: a.volume_size,
         dictionary_size: a.dictionary_size,
         solid_block_size: a.solid_block_size,
+        portable: a.portable,
+        symlink_policy: a.symlinks.unwrap_or_default(),
+        method: a.method.unwrap_or_default(),
+        encrypt_headers: !a.no_encrypt_headers,
+        archive_comment: a.comment.clone(),
+        include_patterns: a.include_patterns.clone(),
+        exclude_patterns: a.exclude_patterns.clone(),
+        verify_after_create: a.verify,
+        delete_sources_after_verify: a.delete_sources,
         ..CreateOptions::default()
     };
     let cancel = cancel_token().map_err(|error| Error::Io(std::io::Error::other(error)))?;
@@ -497,30 +584,102 @@ fn list(path: &Path, a: &Args) -> Result<()> {
         &cancel,
         &mut progress,
     )?;
+    if a.json {
+        println!("{}", archive_ops::format_listing_json(&listing)?);
+        return Ok(());
+    }
     let mut total = 0u64;
-    println!("{:>12}  Name", "Size");
-    for e in &listing.entries {
-        total += e.size;
-        let lock = if e.encrypted { " *" } else { "" };
-        let slash = if e.kind == EntryKind::Dir { "/" } else { "" };
+    if a.verbose {
         println!(
-            "{:>12}  {}{slash}{lock}",
-            e.size,
-            e.path.trim_end_matches('/')
+            "{:>12}  {:>12}  {:8}  {:8}  {:16}  Name",
+            "Size", "Packed", "Method", "CRC32", "Modified"
+        );
+        for e in &listing.entries {
+            total = total.saturating_add(e.size);
+            let packed = e
+                .packed_size
+                .map_or_else(|| "-".to_string(), |n| n.to_string());
+            let method = e.method.as_deref().unwrap_or("-");
+            let crc = e
+                .crc32
+                .map_or_else(|| "-".to_string(), |c| format!("{c:08x}"));
+            let mtime = e.modified.map_or_else(|| "-".to_string(), format_time);
+            let lock = if e.encrypted { " *" } else { "" };
+            let slash = if e.kind == EntryKind::Dir { "/" } else { "" };
+            let link = e
+                .link_target
+                .as_deref()
+                .map_or_else(String::new, |t| format!(" -> {t}"));
+            println!(
+                "{:>12}  {:>12}  {:8}  {:8}  {:16}  {}{slash}{link}{lock}",
+                e.size,
+                packed,
+                method,
+                crc,
+                mtime,
+                e.path.trim_end_matches('/')
+            );
+        }
+        if let Some(comment) = listing.comment.as_deref() {
+            println!("Comment: {comment}");
+        }
+        let solid = if listing.solid { ", solid" } else { "" };
+        println!(
+            "{:>12}  {} entries ({}{solid})",
+            total,
+            listing.entries.len(),
+            listing.format
+        );
+    } else {
+        println!("{:>12}  Name", "Size");
+        for e in &listing.entries {
+            total = total.saturating_add(e.size);
+            let lock = if e.encrypted { " *" } else { "" };
+            let slash = if e.kind == EntryKind::Dir { "/" } else { "" };
+            println!(
+                "{:>12}  {}{slash}{lock}",
+                e.size,
+                e.path.trim_end_matches('/')
+            );
+        }
+        println!(
+            "{:>12}  {} entries ({})",
+            total,
+            listing.entries.len(),
+            listing.format
         );
     }
-    println!(
-        "{:>12}  {} entries ({})",
-        total,
-        listing.entries.len(),
-        listing.format
-    );
     Ok(())
 }
 
-fn extract_cmd(archive: &Path, a: &Args) -> Result<()> {
-    let dest = a.out.clone().unwrap_or_else(|| PathBuf::from("."));
+fn extract_cmd(archive: &Path, a: &Args, flatten: bool) -> Result<()> {
     let cancel = cancel_token().map_err(|error| Error::Io(std::io::Error::other(error)))?;
+    let mut only_paths = Vec::new();
+    let mut include_patterns = a.include_patterns.clone();
+    for item in a.positional.iter().skip(1) {
+        if item.contains(['*', '?']) {
+            include_patterns.push(item.clone());
+        } else {
+            only_paths.push(item.clone());
+        }
+    }
+    let only = (!only_paths.is_empty()).then_some(only_paths);
+    if a.stdout {
+        let stdout = std::io::stdout();
+        let mut out = stdout.lock();
+        archive_ops::extract_to_writer(
+            archive,
+            only.as_deref(),
+            &include_patterns,
+            &a.exclude_patterns,
+            a.password.as_ref().map(|p| p.as_str()),
+            a.encoding.as_deref(),
+            &mut out,
+            &cancel,
+        )?;
+        return Ok(());
+    }
+    let dest = a.out.clone().unwrap_or_else(|| PathBuf::from("."));
     let mut progress = TerminalProgress::default();
     let rep = archive_ops::extract_archive(
         archive,
@@ -533,6 +692,12 @@ fn extract_cmd(archive: &Path, a: &Args) -> Result<()> {
             encoding: a.encoding.clone(),
             threads: a.threads.unwrap_or(0),
             conflict: a.overwrite.unwrap_or(OnConflict::Rename),
+            only,
+            include_patterns,
+            exclude_patterns: a.exclude_patterns.clone(),
+            flatten,
+            smart: a.smart,
+            symlink_policy: a.symlinks.unwrap_or_default(),
         },
         &cancel,
         &mut progress,
@@ -540,6 +705,116 @@ fn extract_cmd(archive: &Path, a: &Args) -> Result<()> {
     println!(
         "{} files, {} dirs, {} bytes ({} skipped)",
         rep.files, rep.dirs, rep.bytes, rep.skipped
+    );
+    Ok(())
+}
+
+fn update_cmd(archive: &Path, a: &Args) -> Result<()> {
+    let sources: Vec<PathBuf> = a.positional[1..].iter().map(PathBuf::from).collect();
+    if sources.is_empty() {
+        return Err(Error::Unsupported("u: missing source path to add".into()));
+    }
+    let cancel = cancel_token().map_err(|error| Error::Io(std::io::Error::other(error)))?;
+    let mut progress = TerminalProgress::default();
+    let rep = archive_ops::edit_archive_cli(
+        archive,
+        &Edit::Add {
+            into: a.into.clone().unwrap_or_default(),
+            sources,
+        },
+        a.password.as_ref().map(|p| p.as_str().to_owned()),
+        a.encoding.as_deref(),
+        a.level.unwrap_or(6),
+        a.threads.unwrap_or(0),
+        &cancel,
+        &mut progress,
+    )?;
+    println!(
+        "Updated {}: {} entries, {} bytes",
+        archive.display(),
+        rep.files,
+        rep.bytes
+    );
+    Ok(())
+}
+
+fn delete_cmd(archive: &Path, a: &Args) -> Result<()> {
+    let entries: Vec<String> = a.positional[1..].to_vec();
+    if entries.is_empty() {
+        return Err(Error::Unsupported("d: missing entry path to delete".into()));
+    }
+    let cancel = cancel_token().map_err(|error| Error::Io(std::io::Error::other(error)))?;
+    let mut progress = TerminalProgress::default();
+    let rep = archive_ops::edit_archive_cli(
+        archive,
+        &Edit::Delete(entries),
+        a.password.as_ref().map(|p| p.as_str().to_owned()),
+        a.encoding.as_deref(),
+        a.level.unwrap_or(6),
+        a.threads.unwrap_or(0),
+        &cancel,
+        &mut progress,
+    )?;
+    println!(
+        "Updated {}: {} entries, {} bytes",
+        archive.display(),
+        rep.files,
+        rep.bytes
+    );
+    Ok(())
+}
+
+fn rename_cmd(archive: &Path, a: &Args) -> Result<()> {
+    if a.positional.len() != 3 {
+        return Err(Error::Unsupported(
+            "rn: expects <archive> <old-path> <new-name>".into(),
+        ));
+    }
+    let cancel = cancel_token().map_err(|error| Error::Io(std::io::Error::other(error)))?;
+    let mut progress = TerminalProgress::default();
+    let rep = archive_ops::edit_archive_cli(
+        archive,
+        &Edit::Rename {
+            path: a.positional[1].clone(),
+            new_name: a.positional[2].clone(),
+        },
+        a.password.as_ref().map(|p| p.as_str().to_owned()),
+        a.encoding.as_deref(),
+        a.level.unwrap_or(6),
+        a.threads.unwrap_or(0),
+        &cancel,
+        &mut progress,
+    )?;
+    println!(
+        "Renamed in {}: {} entries, {} bytes",
+        archive.display(),
+        rep.files,
+        rep.bytes
+    );
+    Ok(())
+}
+
+fn mkdir_cmd(archive: &Path, a: &Args) -> Result<()> {
+    if a.positional.len() != 2 {
+        return Err(Error::Unsupported("mkdir: expects <archive> <dir>".into()));
+    }
+    let cancel = cancel_token().map_err(|error| Error::Io(std::io::Error::other(error)))?;
+    let mut progress = TerminalProgress::default();
+    let rep = archive_ops::edit_archive_cli(
+        archive,
+        &Edit::Mkdir(a.positional[1].clone()),
+        a.password.as_ref().map(|p| p.as_str().to_owned()),
+        a.encoding.as_deref(),
+        a.level.unwrap_or(6),
+        a.threads.unwrap_or(0),
+        &cancel,
+        &mut progress,
+    )?;
+    println!(
+        "Updated {}: {} entries, {} bytes",
+        archive.display(),
+        rep.files,
+        rep.bytes
     );
     Ok(())
 }
@@ -582,8 +857,13 @@ fn transform_cmd(a: &Args, recover: bool) -> Result<()> {
             encoding: a.encoding.clone(),
             threads: a.threads.unwrap_or(0),
             level: a.level.unwrap_or(6),
+            volume_size: a.volume_size,
             dictionary_size: a.dictionary_size,
             solid_block_size: a.solid_block_size,
+            method: a.method.unwrap_or_default(),
+            encrypt_headers: !a.no_encrypt_headers,
+            archive_comment: a.comment.clone(),
+            portable: a.portable,
         },
         recover,
         &cancel,
@@ -621,26 +901,43 @@ mod tests {
 
     #[test]
     fn parses_flags_and_positionals() {
-        let a = parse(&s(&[
-            "x.zip",
-            "-o",
-            "out",
-            "-p",
-            "@password",
-            "-q",
-            "@output-password",
-            "-l",
-            "9",
-            "-t",
-            "4",
-            "-v",
-            "700M",
-            "-d",
-            "8M",
-            "-s",
-            "256M",
-            "-y",
-        ]))
+        let a = parse(
+            "a",
+            &s(&[
+                "x.zip",
+                "-o",
+                "out",
+                "-p",
+                "@password",
+                "-q",
+                "@output-password",
+                "-l",
+                "9",
+                "-m",
+                "zstd",
+                "-t",
+                "4",
+                "-v",
+                "700M",
+                "-d",
+                "8M",
+                "-s",
+                "256M",
+                "-i",
+                "*.rs",
+                "-x",
+                ".git",
+                "--portable",
+                "--verify",
+                "--delete-sources",
+                "--no-encrypt-headers",
+                "--comment",
+                "hello",
+                "--symlinks",
+                "follow",
+                "-y",
+            ]),
+        )
         .unwrap_or_default();
         assert_eq!(a.positional, vec!["x.zip"]);
         assert_eq!(a.out, Some(PathBuf::from("out")));
@@ -653,25 +950,42 @@ mod tests {
             Some(PasswordSource::File(PathBuf::from("output-password")))
         );
         assert_eq!(a.level, Some(9));
+        assert_eq!(a.method, Some(CompressionMethodChoice::Zstd));
         assert_eq!(a.threads, Some(4));
         assert_eq!(a.overwrite, Some(OnConflict::Replace));
         assert_eq!(a.volume_size, Some(700 * 1024 * 1024));
         assert_eq!(a.dictionary_size, Some(8 * 1024 * 1024));
         assert_eq!(a.solid_block_size, Some(256 * 1024 * 1024));
+        assert_eq!(a.include_patterns, vec!["*.rs"]);
+        assert_eq!(a.exclude_patterns, vec![".git"]);
+        assert!(a.portable && a.verify && a.delete_sources && a.no_encrypt_headers);
+        assert_eq!(a.comment.as_deref(), Some("hello"));
+        assert_eq!(a.symlinks, Some(SymlinkPolicy::Follow));
+    }
+
+    #[test]
+    fn parses_list_verbose_and_json_flags() {
+        let a = parse("l", &s(&["x.zip", "-v", "--json"])).unwrap_or_default();
+        assert!(a.verbose);
+        assert!(a.json);
+        assert!(a.volume_size.is_none());
     }
 
     #[test]
     fn parses_compare_password_overrides() {
-        let args = parse(&s(&[
-            "left.zip",
-            "right.zip",
-            "-p",
-            "@shared",
-            "--right-password",
-            "@right",
-            "-e",
-            "gbk",
-        ]))
+        let args = parse(
+            "diff",
+            &s(&[
+                "left.zip",
+                "right.zip",
+                "-p",
+                "@shared",
+                "--right-password",
+                "@right",
+                "-e",
+                "gbk",
+            ]),
+        )
         .unwrap_or_default();
         assert_eq!(args.positional, vec!["left.zip", "right.zip"]);
         assert_eq!(
@@ -687,26 +1001,36 @@ mod tests {
 
     #[test]
     fn rejects_bad_input() {
-        assert!(parse(&s(&["-l", "10"])).is_err());
-        assert!(parse(&s(&["-l", "x"])).is_err());
-        assert!(parse(&s(&["-t", "0"])).is_err());
-        assert!(parse(&s(&["-o"])).is_err());
-        assert!(parse(&s(&["-v", "0"])).is_err());
-        assert!(parse(&s(&["-v", "1TB"])).is_err());
-        assert!(parse(&s(&["-d", "64G"])).is_err());
+        assert!(parse("a", &s(&["-l", "10"])).is_err());
+        assert!(parse("a", &s(&["-l", "x"])).is_err());
+        assert!(parse("a", &s(&["-t", "0"])).is_err());
+        assert!(parse("a", &s(&["-o"])).is_err());
+        assert!(parse("a", &s(&["-v", "0"])).is_err());
+        assert!(parse("a", &s(&["-v", "1TB"])).is_err());
+        assert!(parse("a", &s(&["-d", "64G"])).is_err());
         assert_eq!(
-            parse(&s(&["-s", "off"]))
+            parse("a", &s(&["-s", "off"]))
                 .unwrap_or_default()
                 .solid_block_size,
             Some(0)
         );
-        assert!(parse(&s(&["-a", "md5"])).is_err());
-        assert!(parse(&s(&["-p", "literal-secret"])).is_err());
-        assert!(parse(&s(&["-q", "literal-secret"])).is_err());
+        assert!(parse("h", &s(&["-a", "md5"])).is_err());
         assert_eq!(
-            parse(&s(&["-p", "-"])).unwrap_or_default().password_source,
+            parse("h", &s(&["-a", "crc32"]))
+                .unwrap_or_default()
+                .hash_algorithm,
+            Some(HashAlgorithm::Crc32)
+        );
+        assert!(parse("a", &s(&["-m", "bogus"])).is_err());
+        assert!(parse("a", &s(&["--symlinks", "bogus"])).is_err());
+        assert!(parse("a", &s(&["-p", "literal-secret"])).is_err());
+        assert!(parse("a", &s(&["-q", "literal-secret"])).is_err());
+        assert_eq!(
+            parse("a", &s(&["-p", "-"]))
+                .unwrap_or_default()
+                .password_source,
             Some(PasswordSource::Prompt)
         );
-        assert!(parse(&s(&["--nope"])).is_err());
+        assert!(parse("a", &s(&["--nope"])).is_err());
     }
 }
